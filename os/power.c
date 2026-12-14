@@ -3,8 +3,9 @@
  * 전원 돌보기. 화면 관리자와 따로 돌며 2초마다 본다(os/run 이 띄운다).
  *
  * 1) 케이블을 다시 꽂으면 USB 를 다시 붙인다. 컨트롤러는 한번 뽑히면 저절로 깨어나지 않아 연결을 껐다 켜 준다.
- * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들인 뒤에만 450mA 로 올린다.
+ * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들였거나 벽 충전기일 때만 450mA 로 올린다.
  *    배터리가 너무 차거나 뜨겁거나 값을 읽지 못하면 다시 100mA 로 낮춘다. 100mA 로는 폰이 쓰는 만큼도 안 되어 충전되지 않는다.
+ *    주는 쪽이 힘에 부쳐 칩이 한도를 떨어뜨리면 되는 데까지만 받고, 다시 꽂을 때까지 더 올리지 않는다.
  * 3) 전원 칩은 덜 찼는데도 "다 참"으로 멈출 때가 있다(켠 직후 95%). 그대로 두면 꽂혀 있어도 계속 닳는다.
  *    iOS 처럼 잔량이 95% 아래로 내려가면 충전을 새로 시작시킨다. 세 번 해도 충전이 안 되면 다시 꽂을 때까지 그만둔다.
  */
@@ -12,10 +13,20 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define UDC "/sys/class/udc/86100000.usb/"
 enum { COLD = 50, HOT = 400, BACK = 30 };	/* 0.1도. 벗어나면 낮추고, BACK 만큼 안으로 들어와야 다시 올린다 */
+
+#define say(...) (fprintf(stderr, "%ld ", up()), fprintf(stderr, __VA_ARGS__))	/* 켜진 초를 앞에 붙여 적는다 */
+static long up(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_BOOTTIME, &t);
+	return t.tv_sec;
+}
 
 static volatile sig_atomic_t stop;
 static void bye(int s) { (void)s; stop = 1; }
@@ -46,35 +57,51 @@ static int usb_state(void)
 
 int main(void)
 {
-	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0, tries = 0, wait = 0;
+	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0, tries = 0, wait = 0, wall = 0, top = 450, again = 0, joined = 0;
 
 	signal(SIGTERM, bye);
 	signal(SIGINT, bye);
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	if (battery_open()) {
-		fprintf(stderr, "전원 칩을 열지 못했다\n");
+		say("전원 칩을 열지 못했다\n");
 		sleep(60);
 		return 1;
 	}
 	if (battery_resume())				/* 지난번에 멈춘 채 죽었으면 되돌린다 */
-		fprintf(stderr, "USB 입력을 되돌리지 못했다\n");
+		say("USB 입력을 되돌리지 못했다\n");
 	while (!stop) {
 		int on = battery_power(), usb = usb_state();
 
+		if (wall && limit > 100 && battery_limit() != limit) {	/* 칩이 한도를 낮췄으면 그새 다른 데 꽂았을 수 있다 */
+			say("칩이 한도를 낮췄다(%dmA 였다)\n", limit);
+			waited = wall = limit = 0;
+			retry = 3;
+		}
 		if (on != 1) {
-			waited = good = tries = wait = 0;
+			waited = good = tries = wait = wall = again = joined = limit = 0;
+			top = 450;
 			retry = 3;
 		} else if (usb) {
-			waited = 0;
+			if (!joined)
+				top = 450, again = 0;
+			joined = 1;
+			waited = wall = 0;
 			retry = 3;
 			good = usb == 2 ? good + 1 : 0;
 		} else {
-			good = 0;
+			good = joined = 0;
 			if (++waited >= retry) {		/* 처음은 6초, 다음부터 30초 간격 */
-				fprintf(stderr, "USB 를 다시 붙인다\n");
-				put("disconnect");
-				sleep(1);
-				put("connect");
+				int was = wall;
+
+				wall = battery_charger();
+				if (wall != was)
+					say("%s\n", wall ? "벽 충전기다" : "벽 충전기가 아니다");
+				if (!wall) {
+					say("USB 를 다시 붙인다\n");
+					put("disconnect");
+					sleep(1);
+					put("connect");
+				}
 				waited = 0;
 				retry = 15;
 			}
@@ -94,23 +121,29 @@ int main(void)
 					tries = 0;
 				if (wait)
 					wait--;
-				else if (on == 1 && good >= 2 && b.state == BAT_DONE && limit == 450 && temp_ok && tries < 3 && b.mah * 100 < b.full_mah * 95) {
+				else if (on == 1 && (good >= 2 || wall) && b.state == BAT_DONE && limit > 100 && temp_ok && tries < 3 && b.mah * 100 < b.full_mah * 95) {
 					int e = battery_restart();
 
-					fprintf(stderr, "충전을 새로 시작한다 %d/%dmAh%s\n", b.mah, b.full_mah, e ? " 실패" : "");
+					say("충전을 새로 시작한다 %d/%dmAh%s\n", b.mah, b.full_mah, e ? " 실패" : "");
 					tries++;
 					wait = 30;		/* 5분은 기다려 본다 */
 				}
 			}
 		}
-		int want = on == 1 && good >= 2 && temp_ok ? 450 : 100;
+		if (again && --again == 0)
+			top = 450;
+		int want = on == 1 && (good >= 2 || wall) && temp_ok ? top : 100;
 
 		if (on == 1 && battery_limit() != want) {
-			int e = battery_set_limit(want);
+			int got = battery_set_limit(want);
 
-			if (want != limit || e)
-				fprintf(stderr, "USB 한도 %dmA%s\n", want, e ? " 실패" : "");
-			limit = want;
+			if (got != limit || got != want)
+				say("USB 한도 %dmA%s (%s)\n", got, got != want ? " 까지만 된다" : "", battery_steps);
+			if (got > 0 && got < want)
+				top = got;			/* 주는 쪽이 여기까지다. 다시 꽂을 때까지 더 올리지 않는다 */
+			if (got == 100 && want > 100)
+				again = 150;			/* 100mA 로는 닳으니 5분 뒤 다시 해 본다 */
+			limit = got;
 		}
 		sleep(2);
 	}

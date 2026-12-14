@@ -24,7 +24,7 @@ As of 2026-12-14. This is an early hobby project and does not replace a daily ph
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Wi-Fi, sound, camera, calls, battery-backed clock | no |
-| Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). On a wall charger the limit stays at 100 mA, so it does not charge |
+| Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
 needs a computer and a cable.

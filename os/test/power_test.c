@@ -15,12 +15,14 @@ static FILE *fake_fopen(const char *p, const char *m);
 #undef fopen
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
-static int state = BAT_CHARGING, mah = 900, restarts, works = 1;
+static int state = BAT_CHARGING, mah = 900, restarts, works = 1, charger, supply = 450, raises;
 
 int battery_open(void) { return 0; }
 int battery_power(void) { return plugged; }
 int battery_limit(void) { return limit_ma; }
-int battery_set_limit(int ma) { limit_ma = ma; return 0; }
+char battery_steps[96];
+int battery_set_limit(int ma) { raises += ma > 100; limit_ma = ma < supply ? ma : supply; return limit_ma; }
+int battery_charger(void) { return charger; }
 int battery_resume(void) { return 0; }
 int battery_restart(void) { restarts++; if (works) state = BAT_CHARGING; return 0; }
 int battery_read(Battery *b) { memset(b, 0, sizeof(*b)); b->temp = temp; b->state = state; b->mah = mah; b->full_mah = 989; return broken ? -1 : 0; }
@@ -77,7 +79,21 @@ static unsigned fake_sleep(unsigned s)
 	if (AT(3000)) { times("해도 안 되면", 3); plugged = 0; }
 	if (AT(3010)) { plugged = 1; temp = 450; }
 	if (AT(3100)) { times("다시 꽂았지만 뜨거우면", 0); temp = 330; works = 1; }
-	if (AT(3200)) { times("식으면", 1); stop = 1; }
+	if (AT(3200)) { times("식으면", 1); plugged = 0; }
+	if (AT(3210)) { plugged = charger = 1; joined = 0; limit_ma = 100; resets = 0; }
+	if (AT(3230)) { want("벽 충전기", 450); temp = 405; }
+	if (AT(3250)) { want("벽 충전기, 40.5도", 100); temp = 330; }
+	if (AT(3350)) { want("벽 충전기, 식음", 450); printf("%d초 벽 충전기에서 USB 다시 붙이기 %d번 %s\n", now, resets, resets ? "틀림" : "맞음"); bad |= resets; charger = 0; }
+	if (AT(3390)) { want("더는 충전기가 아님", 100); charger = 1; }
+	if (AT(3430)) { want("다시 충전기", 450); charger = 0; joined = 1; limit_ma = 100; }
+	if (AT(3440)) { want("컴퓨터로 옮김", 450); joined = 0; charger = 1; }
+	if (AT(3480)) { want("또 충전기", 450); charger = 0; limit_ma = 100; }
+	if (AT(3484)) { want("켜지 않은 컴퓨터로 빨리 옮김", 100); plugged = 0; }
+	if (AT(3490)) { plugged = charger = 1; supply = 350; limit_ma = 100; raises = 0; }
+	if (AT(3600)) { want("350mA 까지만 주는 충전기", 350); printf("%d초 올리기 %d번 %s\n", now, raises, raises == 1 ? "맞음" : "틀림"); bad |= raises != 1; plugged = 0; }
+	if (AT(3610)) { plugged = 1; supply = 100; raises = 0; }
+	if (AT(3800)) { want("100mA 뿐인 충전기", 100); printf("%d초 올리기 %d번 %s\n", now, raises, raises == 1 ? "맞음" : "틀림"); bad |= raises != 1; supply = 450; }
+	if (AT(3980)) { want("5분 뒤 다시 해 봄", 450); stop = 1; }
 	return 0;
 }
 

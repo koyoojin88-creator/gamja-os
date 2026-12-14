@@ -9,6 +9,7 @@
 !/port/
 !/os/
 !/touch/
+!/power/
 # 집에서 쓰는 자료 수집기(개인 주소와 일정이 든다)
 /os/feed.py
 __pycache__/

@@ -21,5 +21,6 @@ int  touch_talk(const uint8_t *tx, uint8_t *rx, int n, int divider);
 int  touch_report(int id, uint8_t *out, int max);	/* 칩 정보. 길이, 실패 -1 */
 int  touch_peek(uint32_t a, uint32_t *v);	/* 부트로더 상태에서 칩 메모리 읽기. 0 이면 됨 */
 void touch_regs(const char *t);
-int  touch_pmu(int r);
+int  touch_pmu(int r);				/* 전원 칩 레지스터 읽기, 실패 -1 */
+int  touch_pmu_wr(int r, int v);		/* 쓰기. 1 이면 됨. 아무 자리나 쓰지 않는다: 부르는 곳은 touch.c 와 battery.c 뿐 */
 #endif

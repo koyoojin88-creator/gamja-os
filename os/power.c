@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * 전원 돌보기. 화면 관리자와 따로 돌며 2초마다 본다(os/run 이 띄운다).
+ *
+ * 1) 케이블을 다시 꽂으면 USB 를 다시 붙인다. 컨트롤러는 한번 뽑히면 저절로 깨어나지 않아 연결을 껐다 켜 준다.
+ * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들인 뒤에만 450mA 로 올린다.
+ *    배터리가 너무 차거나 뜨겁거나 값을 읽지 못하면 다시 100mA 로 낮춘다. 100mA 로는 폰이 쓰는 만큼도 안 되어 충전되지 않는다.
+ */
+#include "battery.h"
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define UDC "/sys/class/udc/86100000.usb/"
+enum { COLD = 50, HOT = 400, BACK = 30 };	/* 0.1도. 벗어나면 낮추고, BACK 만큼 안으로 들어와야 다시 올린다 */
+
+static volatile sig_atomic_t stop;
+static void bye(int s) { (void)s; stop = 1; }
+
+static void put(const char *v)
+{
+	FILE *f = fopen(UDC "soft_connect", "w");
+
+	if (f) {
+		fputs(v, f);
+		fclose(f);
+	}
+}
+
+/* 컴퓨터가 폰을 받아들였나. suspended 는 붙은 채 쉬는 것이라 다시 붙이지 않는다 */
+static int usb_state(void)
+{
+	char b[32] = "";
+	FILE *f = fopen(UDC "state", "r");
+
+	if (f) {
+		if (!fgets(b, sizeof(b), f))
+			b[0] = 0;
+		fclose(f);
+	}
+	return !strncmp(b, "configured", 10) ? 2 : !strncmp(b, "suspended", 9) ? 1 : 0;
+}
+
+int main(void)
+{
+	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0;
+
+	signal(SIGTERM, bye);
+	signal(SIGINT, bye);
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	if (battery_open()) {
+		fprintf(stderr, "전원 칩을 열지 못했다\n");
+		sleep(60);
+		return 1;
+	}
+	while (!stop) {
+		int on = battery_power(), usb = usb_state();
+
+		if (on != 1) {
+			waited = good = 0;
+			retry = 3;
+		} else if (usb) {
+			waited = 0;
+			retry = 3;
+			good = usb == 2 ? good + 1 : 0;
+		} else {
+			good = 0;
+			if (++waited >= retry) {		/* 처음은 6초, 다음부터 30초 간격 */
+				fprintf(stderr, "USB 를 다시 붙인다\n");
+				put("disconnect");
+				sleep(1);
+				put("connect");
+				waited = 0;
+				retry = 15;
+			}
+		}
+		if (beat++ % 5 == 0) {				/* 10초마다 배터리 온도 */
+			Battery b;
+
+			if (battery_read(&b)) {
+				if (++fails >= 2)
+					temp_ok = 0;
+			} else {
+				int in = temp_ok ? 0 : BACK;
+
+				fails = 0;
+				temp_ok = b.temp >= COLD + in && b.temp <= HOT - in;
+			}
+		}
+		int want = on == 1 && good >= 2 && temp_ok ? 450 : 100;
+
+		if (on == 1 && battery_limit() != want) {
+			int e = battery_set_limit(want);
+
+			if (want != limit || e)
+				fprintf(stderr, "USB 한도 %dmA%s\n", want, e ? " 실패" : "");
+			limit = want;
+		}
+		sleep(2);
+	}
+	battery_set_limit(100);					/* 돌보는 프로그램이 없으면 낮춰 둔다 */
+	return 0;
+}

@@ -10,9 +10,10 @@ for t in arm test; do
 	if [ $t = arm ]; then CC="arm-linux-gnueabihf-gcc -mcpu=cortex-a8 -mfpu=neon -ffast-math -s"; else CC="gcc -g -fsanitize=undefined -fno-sanitize-recover"; fi
 	D="$O/$t/os"; mkdir -p "$D"
 	$CC $F -pthread -o "$D/wm" "$H/wm.c" "$H/touch.c" "$H/ui.c" -lm
+	$CC $F -o "$D/power" "$H/power.c" "$H/battery.c" "$H/touch.c"
 	for a in "$H"/apps/*/; do
 		n=$(basename "$a"); mkdir -p "$D/apps/$n"
-		$CC $F -o "$D/apps/$n/app" "$a/app.c" "$H/ui.c" -lm
+		$CC $F -o "$D/apps/$n/app" "$a/app.c" "$H/battery.c" "$H/touch.c" "$H/ui.c" -lm -ffunction-sections -Wl,--gc-sections
 		cp "$a/name" "$D/apps/$n/"
 	done
 	# 터치 펌웨어는 쓰는 사람이 자기 폰에서 꺼낸 것이다(touch/fetch_ios.sh). 없으면 버튼으로만 쓴다

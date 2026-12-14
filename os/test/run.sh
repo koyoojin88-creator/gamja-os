@@ -4,6 +4,7 @@
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"; O="$1/test"; S="$O/shots"; mkdir -p "$S"
 export TZ=KST-9
+gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/power_test" "$H/test/power_test.c" && "$O/power_test" 2>/dev/null || { echo "전원 돌보기 시험 실패"; exit 1; }
 sudo mkdir -p /os && sudo mount --bind "$O/os" /os
 mkdir -p "$O/os/apps/crash"; printf '고장 시험\n' > "$O/os/apps/crash/name"
 gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash.c" "$H/ui.c" -lm
@@ -12,7 +13,8 @@ c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
 sleep 2.5
 c "shot $S/1-home.ppm"; c "key next"; c "shot $S/2-home-next.ppm"
 c "launch clock"; c "shot $S/3-clock.ppm"; c "key next"; c "shot $S/4-clock-analog.ppm"
-c "key home"; c "launch status" 4; c "shot $S/5-status.ppm"
+echo "63 3821 412 620 989 318 2" > /tmp/battery-demo	# 꾸민 값: 63% 3.82V 충전 중
+c "key home"; c "launch status" 4; c "shot $S/5-status.ppm"; rm -f /tmp/battery-demo; c "shot $S/5-status-nobat.ppm" 6; c "shot $S/5-status-nobat.ppm"
 c "launch crash" 1.2; c "shot $S/6-after-crash.ppm"
 c "key power"; c "shot $S/7-off.ppm"; c "key home"; c "shot $S/8-on.ppm"
 c "launch nothere"; c "shot $S/9-missing.ppm"

@@ -3,8 +3,8 @@
 #ifndef BATTERY_H
 #define BATTERY_H
 
-enum { BAT_ALONE, BAT_IDLE, BAT_CHARGING, BAT_DONE, BAT_TIMEOUT, BAT_SHORT };
-/* USB 전원 없음, 있으나 충전 안 함, 충전 중, 다 참, 시간 초과로 멈춤, 충전 중이라지만 전기가 모자라 닳음 */
+enum { BAT_ALONE, BAT_IDLE, BAT_CHARGING, BAT_DONE, BAT_TIMEOUT, BAT_SHORT, BAT_HEAT };
+/* USB 전원 없음, 있으나 충전 안 함, 충전 중, 다 참, 시간 초과로 멈춤, 충전 중이라지만 전기가 모자라 닳음, 온도가 벗어나 멈춤 */
 typedef struct {
 	int percent, mv, ma;		/* ma 는 들어가면 +, 나가면 - (1초 평균) */
 	int mah, full_mah, temp;	/* 남은 양, 가득 찼을 때, 온도(0.1도) */
@@ -18,5 +18,7 @@ int battery_word(int r, int *v);	/* 잔량계 값 두 바이트. 0 이면 됨 */
 int battery_power(void);		/* USB 전원이 들어오나. 1·0, 실패 -1 */
 int battery_limit(void);		/* USB 에서 끌어 쓸 한도(mA), 모르는 값이면 -1 */
 int battery_set_limit(int ma);		/* 100 이나 450 만. 0 이면 됨 */
+int battery_restart(void);		/* "다 참"으로 멈춘 충전을 새로 시작시킨다. 0 이면 됨 */
+int battery_resume(void);		/* USB 입력이 멈춰 있으면 되돌린다. 0 이면 됨 */
 int battery_open(void);			/* 레지스터 자리 잡기. battery_read 는 알아서 부른다 */
 #endif

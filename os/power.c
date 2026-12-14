@@ -5,6 +5,8 @@
  * 1) 케이블을 다시 꽂으면 USB 를 다시 붙인다. 컨트롤러는 한번 뽑히면 저절로 깨어나지 않아 연결을 껐다 켜 준다.
  * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들인 뒤에만 450mA 로 올린다.
  *    배터리가 너무 차거나 뜨겁거나 값을 읽지 못하면 다시 100mA 로 낮춘다. 100mA 로는 폰이 쓰는 만큼도 안 되어 충전되지 않는다.
+ * 3) 전원 칩은 덜 찼는데도 "다 참"으로 멈출 때가 있다(켠 직후 95%). 그대로 두면 꽂혀 있어도 계속 닳는다.
+ *    iOS 처럼 잔량이 95% 아래로 내려가면 충전을 새로 시작시킨다. 세 번 해도 충전이 안 되면 다시 꽂을 때까지 그만둔다.
  */
 #include "battery.h"
 #include <signal.h>
@@ -44,7 +46,7 @@ static int usb_state(void)
 
 int main(void)
 {
-	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0;
+	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0, tries = 0, wait = 0;
 
 	signal(SIGTERM, bye);
 	signal(SIGINT, bye);
@@ -54,11 +56,13 @@ int main(void)
 		sleep(60);
 		return 1;
 	}
+	if (battery_resume())				/* 지난번에 멈춘 채 죽었으면 되돌린다 */
+		fprintf(stderr, "USB 입력을 되돌리지 못했다\n");
 	while (!stop) {
 		int on = battery_power(), usb = usb_state();
 
 		if (on != 1) {
-			waited = good = 0;
+			waited = good = tries = wait = 0;
 			retry = 3;
 		} else if (usb) {
 			waited = 0;
@@ -86,6 +90,17 @@ int main(void)
 
 				fails = 0;
 				temp_ok = b.temp >= COLD + in && b.temp <= HOT - in;
+				if (b.state == BAT_CHARGING)
+					tries = 0;
+				if (wait)
+					wait--;
+				else if (on == 1 && good >= 2 && b.state == BAT_DONE && limit == 450 && temp_ok && tries < 3 && b.mah * 100 < b.full_mah * 95) {
+					int e = battery_restart();
+
+					fprintf(stderr, "충전을 새로 시작한다 %d/%dmAh%s\n", b.mah, b.full_mah, e ? " 실패" : "");
+					tries++;
+					wait = 30;		/* 5분은 기다려 본다 */
+				}
 			}
 		}
 		int want = on == 1 && good >= 2 && temp_ok ? 450 : 100;

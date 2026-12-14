@@ -16,7 +16,7 @@
 
 int main(int c, char **v)
 {
-	static const char *T[] = { "USB 없음", "충전 안 함", "충전 중", "다 참", "시간 초과", "모자람" };
+	static const char *T[] = { "USB 없음", "충전 안 함", "충전 중", "다 참", "시간 초과", "모자람", "온도" };
 	int every = c > 2 && !strcmp(v[1], "log") ? atoi(v[2]) : 0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);

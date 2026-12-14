@@ -80,7 +80,7 @@ static void draw(Surf *s)
 	ui_fill(s, 0, 0, s->w, s->h, C_BG);
 
 	/* 배터리 */
-	static const char *state[] = { "배터리로 쓰는 중", "충전 안 함", "충전 중", "충전 끝남", "충전이 멈췄어요", "전기가 모자라요" };
+	static const char *state[] = { "배터리로 쓰는 중", "충전 안 함", "충전 중", "충전 끝남", "충전이 멈췄어요", "전기가 모자라요", "온도 때문에 멈췄어요" };
 	Color c = !bat_ok ? C_LINE : bat.state == BAT_CHARGING || bat.state == BAT_DONE ? C_POTATO : bat.percent <= 15 || bat.state >= BAT_TIMEOUT ? C_WARN : C_ACCENT;
 
 	ui_rrect(s, 12, 8, 296, 98, 14, C_CARD);

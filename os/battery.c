@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * 배터리. 두 칩에 묻는다. 쓰는 것은 전원 칩의 USB 한도(0x27) 하나뿐이고, 값도 둘 중 하나다.
+ * 배터리. 두 칩에 묻는다. 쓰는 것은 전원 칩의 USB 한도(0x27)와 USB 입력 멈춤(0x0d 비트 2) 둘뿐이다.
  *
  * 1) 잔량계(TI bq27540): 배터리 안의 칩이고, 선 하나(HDQ)로 시리얼 포트 4번(0x82900000)에 물려 있다.
  *    HDQ 는 선을 낮추는 길이로 1 과 0 을 가른다. 57600 으로 맞춘 시리얼 포트의 한 글자를 한 비트로 쓰면 길이가 맞는다.
  *      보낼 때 0xFE = 35us 낮춤 = 1, 0xC0 = 122us 낮춤 = 0. 칩의 답은 1 이 0xFE, 0 이 0xE0 으로 온다.
  *    순서: 길게 낮춤(끊기) → 명령 여덟 비트(낮은 자리부터, 맨 윗자리 0 이면 읽기) → 칩이 답 여덟 비트를 보낸다.
  *    선이 하나라 보낸 것도 그대로 되돌아온다. 쓰기 명령은 만들지 않는다. 잔량계에는 잠금과 초기화 명령도 있다.
- * 2) 전원 칩(i2c0 0x74) 0x06: 비트 0 USB 전원 있음, 비트 1·2 충전 중, 비트 3 다 참, 비트 5 시간 초과.
+ * 2) 전원 칩(i2c0 0x74) 0x06: 비트 0 USB 전원 있음, 비트 1·2 충전 중, 비트 3 다 참, 비트 4 온도가 벗어남, 비트 5 시간 초과.
  *    iOS 6.1.6 의 전원 칩 드라이버가 이 값을 쓰는 방식에서 읽어 냈다. 충전은 칩이 알아서 한다.
  *    0x27 의 아래 네 비트는 USB 에서 끌어 쓸 한도다. 3 = 100mA, 8 = 450mA(iBSS 가 쓰던 값). 케이블을 다시 꽂으면 칩이 3 으로 되돌린다.
- *    iOS 는 여기에 0x80 을 더해 쓴다. 충전 전류(0x28) 같은 다른 설정은 iBSS 가 둔 그대로다.
+ *    0x0d 비트 2 를 켜면 USB 에서 전기를 받지 않는다. 켰다 바로 끄면 칩이 충전을 처음부터 다시 판단한다.
+ *    iOS 도 "다 참"인데 잔량이 95% 아래면 이렇게 한다.
+ *    iOS 는 0x27 에 0x80 을 더해 쓴다. 충전 전류(0x28) 같은 다른 설정은 iBSS 가 둔 그대로다.
  */
 #include "battery.h"
 #include "touch.h"
@@ -157,6 +159,25 @@ int battery_set_limit(int ma)
 	return old == v || (touch_pmu_wr(0x27, v) && touch_pmu(0x27) == v) ? 0 : -1;
 }
 
+int battery_resume(void)
+{
+	int v = battery_open() ? -1 : touch_pmu(0x0D);
+
+	for (int i = 0; i < 5 && v == 4; i++) {
+		touch_pmu_wr(0x0D, 0);
+		v = touch_pmu(0x0D);
+	}
+	return v < 0 || v & 4 ? -1 : 0;
+}
+
+int battery_restart(void)
+{
+	if (battery_open() || touch_pmu(0x0D) != 0)	/* 알던 값이 아니면 쓰지 않는다 */
+		return -1;
+	touch_pmu_wr(0x0D, 4);
+	return battery_resume();
+}
+
 int battery_read(Battery *b)
 {
 	int cur, t, s;
@@ -177,6 +198,6 @@ int battery_read(Battery *b)
 	s = touch_pmu(6);
 	if (s < 0)
 		return -1;
-	b->state = !(s & 1) ? BAT_ALONE : s & 6 ? (b->ma < -20 ? BAT_SHORT : BAT_CHARGING) : s & 8 ? BAT_DONE : s & 0x20 ? BAT_TIMEOUT : BAT_IDLE;
+	b->state = !(s & 1) ? BAT_ALONE : s & 6 ? (b->ma < -20 ? BAT_SHORT : BAT_CHARGING) : s & 0x10 ? BAT_HEAT : s & 8 ? BAT_DONE : s & 0x20 ? BAT_TIMEOUT : BAT_IDLE;
 	return 0;
 }

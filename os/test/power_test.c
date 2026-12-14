@@ -15,12 +15,15 @@ static FILE *fake_fopen(const char *p, const char *m);
 #undef fopen
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
+static int state = BAT_CHARGING, mah = 900, restarts, works = 1;
 
 int battery_open(void) { return 0; }
 int battery_power(void) { return plugged; }
 int battery_limit(void) { return limit_ma; }
 int battery_set_limit(int ma) { limit_ma = ma; return 0; }
-int battery_read(Battery *b) { memset(b, 0, sizeof(*b)); b->temp = temp; return broken ? -1 : 0; }
+int battery_resume(void) { return 0; }
+int battery_restart(void) { restarts++; if (works) state = BAT_CHARGING; return 0; }
+int battery_read(Battery *b) { memset(b, 0, sizeof(*b)); b->temp = temp; b->state = state; b->mah = mah; b->full_mah = 989; return broken ? -1 : 0; }
 
 static FILE *fake_fopen(const char *p, const char *m)
 {
@@ -43,6 +46,15 @@ static void want(const char *what, int ma)
 	bad |= !ok;
 }
 
+static void times(const char *what, int n)
+{
+	int ok = restarts == n;
+
+	printf("%3d초 %s: 새로 시작 %d번 %s\n", now, what, restarts, ok ? "맞음" : "틀림");
+	bad |= !ok;
+	restarts = 0;
+}
+
 static unsigned fake_sleep(unsigned s)
 {
 	int was = now;
@@ -59,7 +71,13 @@ static unsigned fake_sleep(unsigned s)
 	if (AT(170)) { want("다시 읽힘", 450); joined = 0; resets = 0; }
 	if (AT(176)) want("컴퓨터가 폰을 놓침", 100);
 	if (AT(200)) { printf("%3d초 USB 다시 붙이기 %d번 %s\n", now, resets, resets ? "맞음" : "틀림"); bad |= !resets; joined = 1; }
-	if (AT(220)) { want("다시 붙음", 450); stop = 1; }
+	if (AT(220)) { want("다시 붙음", 450); times("충전 중에는", 0); state = BAT_DONE; mah = 940; }
+	if (AT(300)) { times("다 참, 95.0%", 0); mah = 939; }
+	if (AT(400)) { times("다 참, 94.9%", 1); works = 0; state = BAT_DONE; }
+	if (AT(3000)) { times("해도 안 되면", 3); plugged = 0; }
+	if (AT(3010)) { plugged = 1; temp = 450; }
+	if (AT(3100)) { times("다시 꽂았지만 뜨거우면", 0); temp = 330; works = 1; }
+	if (AT(3200)) { times("식으면", 1); stop = 1; }
 	return 0;
 }
 

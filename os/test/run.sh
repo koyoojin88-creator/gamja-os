@@ -21,7 +21,7 @@ tap() { c "touch down $1 $2" 0.05; c "touch up $1 $2"; }
 tap 60 196; c "shot $S/t1-tap-opens.ppm"
 c "touch down 40 100" 0.05; for i in $(seq 1 12); do c "touch move $((40 + i * 20)) $((100 + i * 22))" 0.03; done; c "touch up 280 364"; tap 130 450; c "touch down 60 300" 0.05; c "touch move 250 300" 0.05; c "touch up 250 300"; c "shot $S/t2-draw.ppm"
 c "key home"; c "shot $S/t3-home.ppm"
-# 전광판: feed.py --print 로 뽑아 둔 글이 있으면 카드를 하나씩 넘기며 뜬다
+# 전광판: 결과 폴더에 board.txt 가 있으면 카드를 하나씩 넘기며 뜬다(꾸민 값은 os/apps/board/board-demo.sh)
 if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
 	for i in $(seq -w 1 "$(grep -c ^CARD "$O/board.txt")"); do c "shot $S/b$i.ppm" 0.3; c "key next" 0.8; done

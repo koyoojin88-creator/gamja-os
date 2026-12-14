@@ -21,7 +21,7 @@ As of 2026-12-14. This is an early hobby project and does not replace a daily ph
 | Power button turning the screen off and on | the phone sees the button; whether the screen goes dark was not checked |
 | USB to a computer (serial shell, file push) | works |
 | Home screen, clock, device status, desk board, drawing pad | works |
-| Touch | works, one finger only. Needs touch firmware taken from your own phone |
+| Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Wi-Fi, sound, camera, calls, battery-backed clock | no |
 | Charging while Linux runs | not checked |
 
@@ -65,6 +65,20 @@ bash os/build.sh "$PWD/out/os"         # screen manager and apps
 bash os/test/run.sh "$PWD/out/os"      # optional headless run, needs sudo; see out/os/test/shots/
 bash port/build.sh                     # kernel, device tree, loader -> out/3gs-linux.bin
 ```
+
+## Touch firmware
+
+The touch chip needs firmware at every power-up. It belongs to Apple and is not here; take it from iOS on your own phone.
+Skip this and the buttons still work.
+
+The phone must be jailbroken with OpenSSH and ldid (Link Identity Editor in Cydia). The Mac needs Xcode and
+iproxy ([libusbmuxd](https://github.com/libimobiledevice/libusbmuxd)).
+
+```sh
+sh touch/fetch_ios.sh                  # with the phone running iOS on USB -> dl/ios-mt/
+```
+
+Then run `os/build.sh` and `port/build.sh` again. A boot image built this way contains Apple firmware: do not share it.
 
 ## Run on a 3GS
 

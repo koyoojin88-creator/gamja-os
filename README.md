@@ -20,7 +20,7 @@
 | 전원 버튼으로 화면 끄고 켜기 | 폰에서 버튼은 알아듣는다. 화면이 꺼지는지는 확인하지 않았다 |
 | USB 로 컴퓨터와 연결(시리얼 셸, 파일 보내기) | 된다 |
 | 홈 화면, 시계, 기기 상태, 전광판, 그림판 앱 | 된다 |
-| 터치 | 된다. 손가락 하나만 쓴다. 자기 폰에서 꺼낸 터치 펌웨어가 있어야 한다([docs/hardware.md](docs/hardware.md)) |
+| 터치 | 된다. 손가락 하나만 쓴다. 자기 폰에서 꺼낸 터치 펌웨어가 있어야 한다([터치 펌웨어 꺼내기](#터치-펌웨어-꺼내기)) |
 | 와이파이, 소리, 카메라, 통화, 배터리 시계 | 안 된다 |
 | 리눅스가 켜진 동안의 충전 | 확인하지 않았다 |
 
@@ -66,6 +66,18 @@ bash os/build.sh "$PWD/out/os"         # 화면 관리자와 앱
 bash os/test/run.sh "$PWD/out/os"      # 폰 없이 화면을 떠 본다(선택, sudo 필요). 결과는 out/os/test/shots/
 bash port/build.sh                     # 커널, 장치 트리, 로더 → out/3gs-linux.bin
 ```
+
+## 터치 펌웨어 꺼내기
+
+터치 칩은 켤 때마다 펌웨어를 넣어 줘야 하는데, 애플 것이라 이 저장소에 없다. 자기 폰의 iOS 에서 꺼낸다. 건너뛰어도 되고, 그러면 버튼으로만 쓴다.
+
+폰이 탈옥돼 있고 OpenSSH 와 ldid(Cydia 의 Link Identity Editor)가 있어야 한다. 맥에는 Xcode 와 iproxy([libusbmuxd](https://github.com/libimobiledevice/libusbmuxd))가 있어야 한다.
+
+```sh
+sh touch/fetch_ios.sh                  # 폰을 iOS 로 켜서 USB 로 꽂아 둔다 → dl/ios-mt/
+```
+
+그 뒤에 위의 `os/build.sh` 와 `port/build.sh` 를 다시 돌리면 부팅 파일에 들어간다. 이렇게 지은 파일에는 애플 펌웨어가 들어 있으니 남에게 나눠 주지 않는다.
 
 ## 3GS 에서 켜기
 

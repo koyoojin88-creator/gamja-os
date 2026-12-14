@@ -329,6 +329,31 @@ void app_launch(const char *name)
 	post(&m);
 }
 
+/* 손가락 하나의 움직임을 누르기와 쓸어넘기기로 바꾼다 */
+static void finger(const App *a, const struct ev *e)
+{
+	static int x0, y0, far;
+	int dx = e->x - x0, dy = e->y - y0;
+
+	if (a->touch) {
+		a->touch(e->code, e->x, e->y);
+		return;
+	}
+	if (e->code == T_DOWN) {
+		x0 = e->x;
+		y0 = e->y;
+		far = 0;
+		return;
+	}
+	far |= abs(dx) > 14 || abs(dy) > 14;
+	if (e->code != T_UP)
+		return;
+	if (!far && a->tap)
+		a->tap(x0, y0);
+	else if (abs(dx) > 50 && abs(dx) > 2 * abs(dy) && a->key)
+		a->key(dx < 0 ? KEY_NEXT : KEY_PREV);
+}
+
 int app_run(const App *a)
 {
 	const size_t row = SCR_W * 4;
@@ -351,12 +376,16 @@ int app_run(const App *a)
 		if (poll(&p, 1, wait) > 0) {
 			struct ev e;
 
-			if (read(FD_EV, &e, sizeof(e)) != sizeof(e))
-				return 0;	/* 화면 관리자가 끝냈다 */
-			if (e.type == EV_FOCUS)
-				focus = e.code;
-			else if (e.type == EV_KEY && a->key)
-				a->key(e.code);
+			do {	/* 밀린 것을 다 받고 한 번만 그린다 */
+				if (read(FD_EV, &e, sizeof(e)) != sizeof(e))
+					return 0;	/* 화면 관리자가 끝냈다 */
+				if (e.type == EV_FOCUS)
+					focus = e.code;
+				else if (e.type == EV_KEY && a->key)
+					a->key(e.code);
+				else if (e.type == EV_TOUCH)
+					finger(a, &e);
+			} while (poll(&p, 1, 0) > 0);
 		} else {
 			if (a->tick)
 				a->tick();

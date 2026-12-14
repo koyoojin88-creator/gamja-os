@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * 3GS 터치 칩(Zephyr2, 멀티터치 N1F54) 드라이버.
+ * 3GS 터치 칩(멀티터치 N1, 칩 번호 4E3101A4) 드라이버. 아이폰 3G 의 Zephyr2 와 부트로더 말은 같고 레지스터가 다르다.
  *
  * 칩은 켤 때마다 펌웨어를 넣어 줘야 한다. 순서는 이렇다.
  *   전원(PMU 0x11 의 0x40)·클럭(PMU 0x50) → 리셋(GPIO 14.1)을 놓음 → 칩이 ATN(GPIO 16.4)을 내림
- *   → 펌웨어 → 근접 보정값 → 화면 보정값(묶음마다 4BC1 이면 받은 것) → 보정 명령 → 실행 → 손가락 프레임
+ *   → 펌웨어 → 근접 보정값 → 화면 보정값(묶음마다 4BC1 이면 받은 것) → 클럭 설정 네 번 → 보정 명령 → 실행 → 손가락 프레임
+ * 클럭 설정을 빼면 펌웨어를 다 받고도 칩의 CPU 가 시작하지 않는다(2026-12-14).
  * 칩과 주고받는 절차는 openiBoot plat-s5l8900/multitouch-z2.c(아이폰 3G, GPL-3.0-or-later)를 보고 다시 썼다.
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
@@ -22,7 +23,7 @@
 
 typedef volatile uint32_t reg;
 static reg *gpio, *spi, *clk;
-int t_verbose, t_mode = 0, t_fast = 6, t_slow = 240;
+int t_verbose, t_mode = 0, t_fast = 6, t_slow = 24;	/* 4MHz, 1MHz. 기기에서는 명령도 4MHz 까지 됐다 */
 #define LOG(...) do { if (t_verbose) printf(__VA_ARGS__); } while (0)
 
 #define PIN(port, n) (8 * 0x##port + (n))
@@ -100,19 +101,20 @@ static int pmu_wr(int r, int v)
 	return ok;
 }
 
+/* 0x50 은 전원 칩 0번 핀의 기능이다. 0x04 가 기준 시계(32kHz) 내보내기, 0x02 는 그냥 켜짐이라 시계가 나오지 않는다 */
 int touch_power(int on)
 {
 	int a = touch_pmu(0x11), b = touch_pmu(0x50);
 
 	LOG("PMU [11]=%02x [50]=%02x\n", a, b);
-	if ((a & ~0x40) != 0xBE || (b != 0x11 && b != 0x13)) {
+	if ((a & ~0x40) != 0xBE || (b != 0x11 && b != 0x13 && b != 0x15)) {
 		LOG("알던 값이 아니라 아무것도 쓰지 않았다\n");
 		return -1;
 	}
 	pin_out(RST, 0);
 	pin_out(CS, on);
 	if (on)
-		return pmu_wr(0x11, a | 0x40) && pmu_wr(0x50, 0x13) && touch_pmu(0x11) == 0xFE && touch_pmu(0x50) == 0x13 ? 0 : -1;
+		return pmu_wr(0x11, a | 0x40) && pmu_wr(0x50, 0x15) && touch_pmu(0x11) == 0xFE && touch_pmu(0x50) == 0x15 ? 0 : -1;
 	return pmu_wr(0x50, 0x11) && pmu_wr(0x11, a & ~0x40) ? 0 : -1;
 }
 
@@ -240,6 +242,26 @@ static uint32_t rd_reg(uint32_t a)
 	return (uint32_t)r[4] << 24 | r[5] << 16 | r[2] << 8 | r[3];
 }
 
+/* 부트로더에게 칩 메모리 한 낱말을 읽어 달라고 한다. 합이 맞아야 0 */
+int touch_peek(uint32_t a, uint32_t *v)
+{
+	uint8_t t[8] = { 0x1C, 0x73 }, k[8] = { 0x1A, 0xA1, 0x18, 0xE1, 0x18, 0xE1, 0x18, 0xE1 }, r[8];
+
+	mid32(t + 2, a);
+	be16(t + 6, sum(t + 2, 4));
+	for (int i = 0; i < 3; i++) {
+		touch_talk(t, r, 8, t_slow);
+		if (!wait_atn(20))
+			continue;
+		touch_talk(k, r, 8, t_slow);
+		if (r[0] == 0x4C && r[1] == 0x39 && (r[6] << 8 | r[7]) == (int)sum(r + 2, 4)) {
+			*v = (uint32_t)r[4] << 24 | r[5] << 16 | r[2] << 8 | r[3];
+			return 0;
+		}
+	}
+	return -1;
+}
+
 static int wr_reg(uint32_t a, uint32_t v, uint32_t mask)
 {
 	uint8_t t[16] = { 0x1E, 0x33 }, r[16];
@@ -270,10 +292,24 @@ static int load(const char *dir, const char *name, uint8_t *b, int max)
 /* ---- 펌웨어가 돈 뒤의 대화: 16바이트 명령, 끝 두 바이트가 합(작은 쪽 먼저) ---- */
 static int counter = 1;
 
+/* 칩이 쉬고 있을 수 있어 0.1초마다 한 번은 깨우고 말을 건다 */
+static void wake(void)
+{
+	static long long last;
+	uint8_t t[16] = { 0xEE, [14] = 0xEE }, r[16];
+
+	if (us() - last < 100000)
+		return;
+	last = us();
+	touch_talk(t, r, 16, t_slow);
+	usleep(2000);
+}
+
 static int cmd16(uint8_t *t, uint8_t *r)
 {
 	unsigned s = sum(t, 14);
 
+	wake();
 	t[14] = s; t[15] = s >> 8;
 	touch_talk(t, r, 16, t_slow);
 	return (r[14] | r[15] << 8) == (int)(sum(r, 14) & 0xFFFF) ? 0 : -1;
@@ -346,18 +382,25 @@ int touch_boot(const char *dir)
 		return -3;
 	ver = rd_reg(0x10008FFC);
 	LOG("칩 판 %08X\n", ver);
-	if (ver != 0x5A020028 && (wr_reg(0x10001C04, 0x16E4, 0x1FFF) || wr_reg(0x10001C08, 0x840000, 0xFF0000) ||
-				  wr_reg(0x1000300C, 0x05, 0x85) || wr_reg(0x1000304C, 0x20, 0xFFFFFFFF)))
+	if (ver >> 16 != 0x4E31)			/* 'N1' 이 아니면 아래 레지스터가 맞는지 모른다 */
 		return -4;
-	t[0] = 0x1F; t[1] = 0x01;				/* 보정 */
+	if (wr_reg(0x1000300C, 0x16E4, ~0u) ||		/* 주파수 고정 회로(FLL) 배수 */
+	    wr_reg(0x1000305C, 0x20, ~0u) ||		/* 기준 클럭 나누기 */
+	    wr_reg(0x10003058, 6, ~0u) ||
+	    wr_reg(0x10003000, 3, ~0u))			/* 고정 보정 */
+		return -4;
+	t[0] = 0x1F; t[1] = 0x01;			/* 보정. 끝나기를 65ms 기다린다 */
 	touch_talk(t, r, 2, t_slow);
 	usleep(65000);
 	LOG("보정:\n");
-	ack(100);
+	ack(0);
 	memcpy(t, (uint8_t[]){ 0x1D, 0x53, 0x18, 0, 0x10, 0, 0, 1, 0, 0 }, 10);	/* 실행 */
 	be16(t + 10, sum(t + 2, 8));
 	touch_talk(t, r, 12, t_slow);
-	usleep(2000);
+	hex("실행 명령 때 답", r, 12);
+	for (int i = 0, was = -1; i < 400; i++, usleep(100))	/* 40ms */
+		if (touch_ready() != was)
+			LOG("  실행 뒤 %.1fms ATN %d\n", i * 0.1, !(was = touch_ready()));
 	for (int i = 0; i < 8; i++) {
 		memset(t, 0, 16); t[0] = 0xE2;
 		if (cmd16(t, r) == 0 && r[0] == 0xE2) {

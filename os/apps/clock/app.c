@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* 시계. 볼륨 버튼으로 숫자판과 바늘판을 바꾼다. */
+/* 시계. 누르거나 볼륨 버튼으로 숫자판과 바늘판을 바꾼다. */
 #include "../../ui.h"
 #include <math.h>
 #include <stdio.h>
@@ -65,9 +65,11 @@ static void key(int k)
 		analog = !analog;
 }
 
+static void tap(int x, int y) { analog = !analog; }
+
 int main(void)
 {
-	static const App a = { .interval = 250, .draw = draw, .key = key };
+	static const App a = { .interval = 250, .draw = draw, .key = key, .tap = tap };
 
 	return app_run(&a);
 }

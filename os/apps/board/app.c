@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * 책상 전광판. 컴퓨터가 /tmp/board.txt 에 넣어 주는 값을 읽어 그린다(보기: board-demo.sh).
- * 시계와 버스 남은 시간은 폰이 스스로 계산한다. 카드는 12초마다 넘어가고 볼륨 버튼으로도 넘긴다.
+ * 시계와 버스 남은 시간은 폰이 스스로 계산한다. 카드는 12초마다 넘어가고 쓸어넘기거나 누르거나 볼륨 버튼으로도 넘긴다.
  *
  * 줄 형식은 탭으로 나눈 칸이다. 카드 하나는 CARD 줄과 그 뒤에 오는 줄들이다.
  *   TIME 보낸시각(초) / WX 하늘 최저 최고 비% 회사08시 회사18시 / HOME 온도 습도 잰시각(초) / FOOT 바닥글
@@ -248,9 +248,11 @@ static void key(int k)
 	turn_at = ui_ms() + TURN * 2;	/* 손으로 넘겼으면 조금 더 둔다 */
 }
 
+static void tap(int x, int y) { key(x < SCR_W / 3 ? KEY_PREV : KEY_NEXT); }
+
 int main(void)
 {
-	static const App a = { .interval = 500, .tick = tick, .draw = draw, .key = key };
+	static const App a = { .interval = 500, .tick = tick, .draw = draw, .key = key, .tap = tap };
 
 	return app_run(&a);
 }

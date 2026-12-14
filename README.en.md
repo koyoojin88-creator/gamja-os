@@ -18,18 +18,17 @@ As of 2026-12-14. This is an early hobby project and does not replace a daily ph
 |---|---|
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
-| Power button turning the screen off and on | written, not checked on the phone |
+| Power button turning the screen off and on | the phone sees the button; whether the screen goes dark was not checked |
 | USB to a computer (serial shell, file push) | works |
-| Home screen, clock, device status, desk board | works |
-| **Touch** | **not yet.** The chip answers; the firmware upload code has not been tried on the device |
+| Home screen, clock, device status, desk board, drawing pad | works; the drawing pad was checked only in a virtual machine |
+| Touch | finger positions were read on a 3GS; using the apps by touch was checked only in a virtual machine. Needs touch firmware taken from your own phone |
 | Wi-Fi, sound, camera, calls, battery-backed clock | no |
 | Charging while Linux runs | not checked |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
 needs a computer and a cable.
 
-The last build run on a phone is the one from 2026-12-13. The current tree, with a new font and unused USB code removed,
-has been built and checked only in a virtual machine.
+The build before touch was added ran on a 3GS on 2026-12-14.
 
 <img src="docs/img/first-boot.jpg" width="260" alt="Linux boot text and the penguin on an iPhone 3GS">
 
@@ -38,8 +37,8 @@ The 3GS screen at the second boot, 2026-12-13. Reflections and smudges were edit
 ## How it fits together
 
 ```
-apps (home, clock, status, board)  separate processes; draw into a surface, report the changed lines
-screen manager (os/wm.c)           starts apps, routes buttons, shows the front app
+apps (home, clock, status, ...)    separate processes; draw into a surface, report the changed lines
+screen manager (os/wm.c)           starts apps, routes buttons and touch, shows the front app
 Linux 7.3.8 + 3GS support (port/)  timer and USB PHY drivers, dwc2 settings, device tree
 loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to the kernel
 patched iBSS                       booted in RAM by Trognon and ipwndfu
@@ -74,7 +73,7 @@ bash port/build.sh                     # kernel, device tree, loader -> out/3gs-
    patched as Trognon describes, in `tools/ipwndfu`. Other places: set `TROGNON`, `IPWNDFU`, `TROGNON_LIBUSB_PATH`.
 2. The iBSS that ipwndfu asks for belongs to Apple and is not here. Extract it from an iOS 4.3.5 restore file as ipwndfu explains.
 3. Put the phone in DFU and run `port/boot/boot.sh`. The exploit does not always work the first time; start again from DFU.
-4. Choose with the volume buttons, open with the home button.
+4. Tap an icon to open it. Without touch firmware, choose with the volume buttons and open with the home button.
 
 `port/boot/sh3gs.py` (macOS) sends shell commands over USB, and `os/deploy.sh` replaces the screen manager and apps in
 about ten seconds without a reboot.

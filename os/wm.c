@@ -2,16 +2,19 @@
 /*
  * 화면 관리자. 앱을 따로 도는 프로그램으로 띄우고, 앱마다 그림판을 하나 주고, 앞에 있는 앱의 그림을 화면에 낸다.
  *
+ * 터치: 앞에 있는 앱에 그대로 넘긴다. 칩을 켜고 읽는 일은 따로 도는 스레드가 한다(touch.c).
  * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기.
- * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, shot 경로, quit.
+ * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit.
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
 #include "ui.h"
+#include "touch.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -191,13 +194,15 @@ static void slide(struct app *from, struct app *to, int dir)
 }
 
 /* ---- 앱 ---- */
-static void tell(struct app *a, int type, int code)
+static void tell_at(struct app *a, int type, int code, int x, int y)
 {
-	struct ev e = { type, code };
+	struct ev e = { type, code, x, y };
 
 	if (a && a->pid && write(a->ev, &e, sizeof(e)) < 0)
 		fprintf(stderr, "%s 에 알리지 못함: %s\n", a->name, strerror(errno));
 }
+
+static void tell(struct app *a, int type, int code) { tell_at(a, type, code, 0, 0); }
 
 static struct app *app_find(const char *name)
 {
@@ -391,6 +396,69 @@ static void buttons(void)
 	}
 }
 
+/* 손가락을 댄 앱이 뗄 때까지 받는다. 도중에 앱이 바뀌면 새 앱에는 다음 손가락부터 간다 */
+static void touched(int what, int x, int y)
+{
+	static pid_t owner;
+
+	if (what == T_DOWN)
+		owner = front && !screen_off && y >= BAR_H ? front->pid : 0;
+	if (front && owner && front->pid == owner && !screen_off)
+		tell_at(front, EV_TOUCH, what, x, y - BAR_H);
+	if (what == T_UP)
+		owner = 0;
+}
+
+/* 칩을 켜고 손가락 하나를 골라 화면 자리로 바꿔 파이프에 쓴다 */
+static void *touch_thread(void *arg)
+{
+	int out = *(int *)arg, id = -1;
+	struct ev e = { .type = EV_TOUCH };
+	long long at = 0;
+
+	if (touch_map() || (touch_boot("/os/touch") && touch_boot("/tmp/touch"))) {
+		fprintf(stderr, "터치 없이 간다(펌웨어가 없거나 칩이 답하지 않는다)\n");
+		return NULL;
+	}
+	fprintf(stderr, "터치 켜짐 %lldms\n", ui_ms());
+	for (;;) {
+		Finger f[10];
+		int n, i;
+
+		if (!touch_ready()) {
+			if (id >= 0 && ui_ms() - at > 500) {	/* 떼었다는 소식을 놓쳤다 */
+				id = -1;
+				e.code = T_UP;
+				(void)!write(out, &e, sizeof(e));
+			}
+			usleep(4000);
+			continue;
+		}
+		n = touch_read(f, 10);
+		if (n < 0)
+			continue;
+		at = ui_ms();
+		for (i = 0; i < n && (id < 0 ? !FINGER_ON(f[i]) : f[i].id != id); i++) ;
+		if (i < n && FINGER_ON(f[i])) {
+			e.code = id < 0 ? T_DOWN : T_MOVE;
+			id = f[i].id;
+			e.x = f[i].x * SCR_W / FINGER_W;
+			e.y = SCR_H - 1 - f[i].y * SCR_H / FINGER_H;
+			e.x = e.x < 0 ? 0 : e.x >= SCR_W ? SCR_W - 1 : e.x;
+			e.y = e.y < 0 ? 0 : e.y >= SCR_H ? SCR_H - 1 : e.y;
+			if (e.code == T_DOWN)
+				fprintf(stderr, "손가락 %d,%d\n", e.x, e.y);
+		} else if (id >= 0) {
+			id = -1;
+			e.code = T_UP;
+		} else {
+			continue;
+		}
+		if (write(out, &e, sizeof(e)) < 0)
+			return NULL;
+	}
+}
+
 static void shot(const char *path)
 {
 	FILE *f = fopen(path, "wb");
@@ -414,6 +482,12 @@ static void command(char *s)
 				key(BTN[i].key);
 	} else if (!strncmp(s, "launch ", 7)) {
 		launch(s + 7);
+	} else if (!strncmp(s, "touch ", 6)) {
+		char w[8] = "";
+		int x = 0, y = 0;
+
+		if (sscanf(s + 6, "%7s %d %d", w, &x, &y) == 3)
+			touched(w[0] == 'd' ? T_DOWN : w[0] == 'm' ? T_MOVE : T_UP, x, y);
 	} else if (!strncmp(s, "shot ", 5)) {
 		shot(s + 5);
 	} else if (!strcmp(s, "quit")) {
@@ -468,7 +542,7 @@ static void on_chld(int sig) { (void)sig; }
 
 int main(void)
 {
-	int cmd, r;
+	int cmd, r, tp[2] = { -1, -1 };
 
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	headless = getenv("WM_HEADLESS") != NULL;
@@ -492,6 +566,9 @@ int main(void)
 		gpio = p == MAP_FAILED ? NULL : p;
 		if (!gpio)
 			fprintf(stderr, "버튼을 읽지 못함: %s\n", strerror(errno));
+		pthread_t t;
+		if (!pipe2(tp, O_CLOEXEC | O_NONBLOCK))
+			pthread_create(&t, NULL, touch_thread, &tp[1]);
 	}
 	unlink(CMD_FIFO);
 	mkfifo(CMD_FIFO, 0600);
@@ -506,13 +583,17 @@ int main(void)
 	}
 	long long bar_at = 0;
 	while (running) {
-		struct pollfd p[MAX_APPS + 1] = { { .fd = cmd, .events = POLLIN } };
+		struct pollfd p[MAX_APPS + 2] = { { .fd = cmd, .events = POLLIN } };
+		struct ev e;
 
 		for (int i = 0; i < MAX_APPS; i++)
 			p[i + 1] = (struct pollfd){ .fd = apps[i].pid ? apps[i].msg : -1, .events = POLLIN };
-		poll(p, MAX_APPS + 1, 20);	/* 20ms 마다 버튼을 본다 */
+		p[MAX_APPS + 1] = (struct pollfd){ .fd = tp[0], .events = POLLIN };
+		poll(p, MAX_APPS + 2, 20);	/* 20ms 마다 버튼을 본다 */
 		reap();
 		buttons();
+		while (tp[0] >= 0 && read(tp[0], &e, sizeof(e)) == sizeof(e))
+			touched(e.code, e.x, e.y);
 		if (p[0].revents & POLLIN) {
 			char buf[256], *save, *l;
 			int n = read(cmd, buf, sizeof(buf) - 1);

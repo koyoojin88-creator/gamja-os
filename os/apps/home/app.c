@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* 홈. /os/apps 에 있는 앱을 아이콘으로 늘어놓는다. 볼륨 버튼으로 고르고 홈 버튼으로 연다. */
+/* 홈. /os/apps 에 있는 앱을 아이콘으로 늘어놓는다. 누르면 열린다. 볼륨 버튼으로 고르고 홈 버튼으로 열어도 된다. */
 #include "../../ui.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -51,11 +51,14 @@ static void scan(void)
 			sel = i;
 }
 
+#define CX(i) (60 + (i) % 3 * 100)
+#define CY(i) (28 + (i) / 3 * 112)
+
 static void draw(Surf *s)
 {
 	ui_fill(s, 0, 0, s->w, s->h, C_BG);
 	for (int i = 0; i < n; i++) {
-		int cx = 60 + (i % 3) * 100, y = 28 + (i / 3) * 112;
+		int cx = CX(i), y = CY(i);
 
 		if (i == sel) {
 			ui_rrect(s, cx - ICON / 2 - 6, y - 6, ICON + 12, ICON + 12, 20, C_ACCENT);
@@ -65,7 +68,7 @@ static void draw(Surf *s)
 		ui_image(s, cx - ICON / 2, y, items[i].icon, ICON, ICON);
 		ui_text_c(s, cx, y + ICON + 24, F_S, i == sel ? C_TEXT : C_DIM, items[i].name);
 	}
-	ui_text_c(s, s->w / 2, s->h - 20, F_S, C_DIM, "볼륨 버튼으로 고르고 홈 버튼으로 열어요");
+	ui_text_c(s, s->w / 2, s->h - 20, F_S, C_DIM, "눌러서 열고, 홈 버튼으로 돌아와요");
 }
 
 static void key(int k)
@@ -80,9 +83,19 @@ static void key(int k)
 		app_launch(items[sel].id);
 }
 
+static void tap(int x, int y)
+{
+	for (int i = 0; i < n; i++)
+		if (abs(x - CX(i)) <= 50 && y >= CY(i) - 14 && y < CY(i) + 98) {
+			sel = i;
+			app_launch(items[i].id);
+			return;
+		}
+}
+
 int main(void)
 {
-	static const App a = { .interval = 5000, .tick = scan, .draw = draw, .key = key };
+	static const App a = { .interval = 5000, .tick = scan, .draw = draw, .key = key, .tap = tap };
 
 	scan();
 	return app_run(&a);

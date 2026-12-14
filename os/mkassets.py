@@ -113,6 +113,13 @@ for y, x1, col in ((23, 34, (255, 211, 107, 255)), (32, 47, W), (41, 41, W)):
     d.line([17 * K, y * K, x1 * K, y * K], fill=col, width=round(3.6 * K))
 save("board", im)
 
+im, d = base((246, 240, 228), (222, 206, 180))
+pts = [(12 + i * 40 / 60, 36 - 13 * math.sin(i / 60 * 2 * math.pi)) for i in range(61)]
+for x, y in pts:
+    d.ellipse([(x - 3.2) * K, (y - 3.2) * K, (x + 3.2) * K, (y + 3.2) * K], fill=(200, 140, 64, 255))
+d.ellipse([46 * K, 30 * K, 58 * K, 42 * K], fill=(38, 28, 22, 255))
+save("draw", im)
+
 
 # 시작 화면 로고: 싹 난 감자(os/logo/logo.py 가 만든 그림). 크기는 ui.h 의 LOGO 와 같아야 한다
 L = 168

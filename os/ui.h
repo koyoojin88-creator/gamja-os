@@ -20,9 +20,10 @@
 #define FD_EV   4	/* 화면 관리자 → 앱: struct ev */
 #define FD_MSG  5	/* 앱 → 화면 관리자: struct msg */
 
-enum { EV_FOCUS = 1, EV_KEY };			/* EV_FOCUS: code 1 앞으로, 0 뒤로 */
+enum { EV_FOCUS = 1, EV_KEY, EV_TOUCH };	/* EV_FOCUS: code 1 앞으로, 0 뒤로. EV_TOUCH: code 는 아래, x·y 는 그림판 자리 */
 enum { KEY_PREV = 1, KEY_NEXT, KEY_HOME, KEY_POWER };
-struct ev { uint32_t type, code; };
+enum { T_DOWN = 1, T_MOVE, T_UP };
+struct ev { uint32_t type, code; int32_t x, y; };
 
 enum { MSG_DAMAGE = 1, MSG_LAUNCH };		/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라 */
 struct msg { uint32_t type; int32_t y0, y1; char name[20]; };
@@ -62,7 +63,9 @@ typedef struct {
 	void (*tick)(void);
 	void (*draw)(Surf *s);
 	void (*key)(int key);
+	void (*tap)(int x, int y);		/* 한 자리를 눌렀다 뗌 */
+	void (*touch)(int what, int x, int y);	/* T_DOWN·T_MOVE·T_UP 그대로. 있으면 tap 과 쓸어넘기기를 만들지 않는다 */
 } App;
-int  app_run(const App *a);
+int  app_run(const App *a);			/* 왼쪽으로 쓸면 KEY_NEXT, 오른쪽으로 쓸면 KEY_PREV 로 알린다 */
 void app_launch(const char *name);
 #endif

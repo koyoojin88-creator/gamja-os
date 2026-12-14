@@ -64,6 +64,31 @@ int main(int c, char **v)
 				printf(" %02x", b[k]);
 			puts("");
 		}
+	} else if (!strcmp(cmd, "peek") && c > 3) {	/* peek 주소 낱말수 [파일]. 먼저 boot 를 한 번 돌려 전원을 켜 둔다 */
+		uint32_t at = strtoul(v[2], NULL, 16), w;
+		int n = strtol(v[3], NULL, 0), bad = 0;
+		FILE *o = c > 4 ? fopen(v[4], "wb") : NULL;
+
+		if (!num("KEEP", 0))	/* KEEP=1 이면 칩을 다시 켜지 않고 지금 상태를 본다 */
+			touch_reset();
+		for (int i = 0; i < 8 && touch_ready(); i++)
+			touch_talk((const uint8_t[]){ 0x1A, 0xA1 }, b, 2, t_slow);
+		for (int i = 0; i < n; i++) {
+			int no = touch_peek(at + i * 4, &w);
+
+			bad += no != 0;
+			if (no)
+				w = 0xDEADDEAD;
+			if (o)
+				fwrite(&w, 4, 1, o);
+			else
+				printf("%08X: %08X%s\n", at + i * 4, w, no ? " 못 읽음" : "");
+			if (bad > 8)
+				break;
+		}
+		if (o)
+			fclose(o);
+		printf("못 읽은 것 %d\n", bad);
 	} else if (!strcmp(cmd, "watch")) {
 		time_t end = time(NULL) + (c > 2 ? atoi(v[2]) : 10);
 		int frames = 0;

@@ -17,16 +17,16 @@
 |---|---|
 | 리눅스 7.3.8 부팅, 타이머, 화면 | 된다 |
 | 홈 버튼과 볼륨 버튼 조작 | 된다 |
-| 전원 버튼으로 화면 끄고 켜기 | 넣었지만 폰에서 확인하지 않았다 |
+| 전원 버튼으로 화면 끄고 켜기 | 폰에서 버튼은 알아듣는다. 화면이 꺼지는지는 확인하지 않았다 |
 | USB 로 컴퓨터와 연결(시리얼 셸, 파일 보내기) | 된다 |
-| 홈 화면, 시계, 기기 상태, 전광판 앱 | 된다 |
-| **터치** | **아직 안 된다.** 칩이 대답하는 데까지 확인했고, 펌웨어를 넣는 코드는 기기에서 시험하지 않았다 |
+| 홈 화면, 시계, 기기 상태, 전광판, 그림판 앱 | 된다. 그림판은 가상머신에서만 확인했다 |
+| 터치 | 3GS 에서 손가락 위치를 받았다. 앱을 눌러 쓰는 것은 가상머신에서만 확인했다. 자기 폰에서 꺼낸 터치 펌웨어가 있어야 한다([docs/hardware.md](docs/hardware.md)) |
 | 와이파이, 소리, 카메라, 통화, 배터리 시계 | 안 된다 |
 | 리눅스가 켜진 동안의 충전 | 확인하지 않았다 |
 
 폰의 저장장치에는 아무것도 쓰지 않는다. 메모리에만 올라가므로 전원을 껐다 켜면 원래 iOS 로 돌아가고, 켤 때마다 컴퓨터와 케이블이 필요하다.
 
-폰에서 돌려 본 것은 2026-12-13 판까지다. 글꼴을 바꾸고 쓰지 않는 USB 코드를 뺀 지금 판은 가상머신에서 화면을 확인하고 부팅 파일을 빌드하는 데까지 했다.
+터치를 넣기 전 판은 2026-12-14 에 3GS 에서 켜 봤다.
 
 <img src="docs/img/first-boot.jpg" width="260" alt="아이폰 3GS 화면에 뜬 리눅스 부팅 글자와 펭귄">
 
@@ -35,8 +35,8 @@
 ## 구조
 
 ```
-앱(home, clock, status, board)     앱마다 따로 도는 프로그램. 그림판에 그리고 바뀐 줄을 알린다
-화면 관리자(os/wm.c)               앱을 띄우고, 버튼을 나눠 주고, 앞에 있는 앱을 화면에 낸다
+앱(home, clock, status, board, draw) 앱마다 따로 도는 프로그램. 그림판에 그리고 바뀐 줄을 알린다
+화면 관리자(os/wm.c)               앱을 띄우고, 버튼과 손가락을 나눠 주고, 앞에 있는 앱을 화면에 낸다
 리눅스 7.3.8 + 3GS 지원(port/)     타이머와 USB PHY 드라이버, dwc2 설정, 장치 트리
 로더(port/loader/shim.S)           캐시를 비우고 MMU 를 끈 뒤 커널로 넘긴다
 패치된 iBSS                        Trognon 과 ipwndfu 가 메모리에서 띄운다
@@ -74,7 +74,7 @@ bash port/build.sh                     # 커널, 장치 트리, 로더 → out/3
 1. [Trognon](https://github.com/SebE585/trognon)을 `ref/trognon` 에, 그 안내대로 패치한 [ipwndfu](https://github.com/axi0mX/ipwndfu)를 `tools/ipwndfu` 에 둔다. 다른 자리면 `TROGNON`, `IPWNDFU`, `TROGNON_LIBUSB_PATH` 로 알려 준다.
 2. ipwndfu 가 요구하는 iBSS 파일은 애플 것이라 이 저장소에 없다. ipwndfu 의 안내대로 iOS 4.3.5 복원 파일에서 직접 꺼낸다.
 3. 폰을 DFU 로 두고 `port/boot/boot.sh` 를 돌린다. 익스플로잇은 한 번에 안 될 때가 있으니, 실패하면 DFU 부터 다시 한다.
-4. 홈 화면이 뜨면 볼륨 버튼으로 고르고 홈 버튼으로 연다.
+4. 홈 화면이 뜨면 아이콘을 눌러 연다. 터치 펌웨어를 넣지 않았으면 볼륨 버튼으로 고르고 홈 버튼으로 연다.
 
 맥에서는 USB 로 명령을 보낼 수 있다. 화면 관리자와 앱을 고치면 커널을 다시 올리지 않고 `os/deploy.sh` 로 10초쯤에 바꿔 넣는다.
 
@@ -92,14 +92,15 @@ sh os/apps/board/board-demo.sh > out/board.txt && python3 -I port/boot/sh3gs.py 
 
 static int n;
 static void key(int k) { if (k == KEY_NEXT) n++; }
+static void tap(int x, int y) { n++; }
 static void draw(Surf *s)
 {
 	ui_fill(s, 0, 0, s->w, s->h, C_BG);
 	for (int i = 0; i < n; i++)
 		ui_rrect(s, 24 + i % 5 * 56, 40 + i / 5 * 56, 48, 48, 12, C_POTATO);
-	ui_text_c(s, s->w / 2, 420, F_M, C_TEXT, "볼륨 버튼으로 감자를 심어요");
+	ui_text_c(s, s->w / 2, 420, F_M, C_TEXT, "누르면 감자를 심어요");
 }
-int main(void) { return app_run(&(App){ .interval = 1000, .draw = draw, .key = key }); }
+int main(void) { return app_run(&(App){ .interval = 1000, .draw = draw, .key = key, .tap = tap }); }
 ```
 
 그리기 함수는 [os/ui.h](os/ui.h)에 있다. 아이콘은 `os/mkassets.py` 에서 그린다. 없으면 빈 칸으로 나온다.

@@ -9,12 +9,14 @@ F="-std=gnu11 -D_GNU_SOURCE -O2 -static -Wall -Wextra -Wno-unused-parameter -Wno
 for t in arm test; do
 	if [ $t = arm ]; then CC="arm-linux-gnueabihf-gcc -mcpu=cortex-a8 -mfpu=neon -ffast-math -s"; else CC="gcc -g -fsanitize=undefined -fno-sanitize-recover"; fi
 	D="$O/$t/os"; mkdir -p "$D"
-	$CC $F -o "$D/wm" "$H/wm.c" "$H/ui.c" -lm
+	$CC $F -pthread -o "$D/wm" "$H/wm.c" "$H/touch.c" "$H/ui.c" -lm
 	for a in "$H"/apps/*/; do
 		n=$(basename "$a"); mkdir -p "$D/apps/$n"
 		$CC $F -o "$D/apps/$n/app" "$a/app.c" "$H/ui.c" -lm
 		cp "$a/name" "$D/apps/$n/"
 	done
+	# 터치 펌웨어는 쓰는 사람이 자기 폰에서 꺼낸 것이다(touch/fetch_ios.sh). 없으면 버튼으로만 쓴다
+	T="$H/../dl/ios-mt"; if [ $t = arm ] && [ -f "$T/n88-touch.fw" ]; then mkdir -p "$D/touch"; cp "$T/n88-touch.fw" "$T/proxcal.bin" "$T/cal.bin" "$D/touch/"; fi
 	cp "$H/run" "$D/"; chmod 755 "$D/run"
 	cp "$O/assets/font.bin" "$O/assets/logo" "$D/"; cp -r "$O/assets/apps/." "$D/apps/"
 done

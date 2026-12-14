@@ -109,10 +109,10 @@
 			phys = <&usbphy>;
 			phy-names = "usb2-phy";
 			dr_mode = "peripheral";
-			/* 32비트 낱말 단위. 앞 둘은 openiBoot 가 쓰는 값(0x11b, 0x100). */
-			g-rx-fifo-size = <283>;
+			/* 32비트 낱말 단위. 칩에 있는 것은 모두 2080 이다. 보내는 쪽 여섯을 다 적는다. 빠진 것은 768 씩 잡혀 넘친다. */
+			g-rx-fifo-size = <512>;
 			g-np-tx-fifo-size = <256>;
-			g-tx-fifo-size = <256 32 32>;
+			g-tx-fifo-size = <256 32 32 256 256 256>;
 		};
 	};
 };

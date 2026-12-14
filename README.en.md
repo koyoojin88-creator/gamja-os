@@ -78,6 +78,9 @@ iproxy ([libusbmuxd](https://github.com/libimobiledevice/libusbmuxd)).
 sh touch/fetch_ios.sh                  # with the phone running iOS on USB -> dl/ios-mt/
 ```
 
+The extraction step was checked against files taken from a real phone; the whole script has not been run end to end
+against a phone yet (2026-12-14).
+
 Then run `os/build.sh` and `port/build.sh` again. A boot image built this way contains Apple firmware: do not share it.
 
 ## Run on a 3GS

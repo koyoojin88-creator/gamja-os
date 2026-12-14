@@ -3,7 +3,7 @@
  * 화면 관리자. 앱을 따로 도는 프로그램으로 띄우고, 앱마다 그림판을 하나 주고, 앞에 있는 앱의 그림을 화면에 낸다.
  *
  * 터치: 앞에 있는 앱에 그대로 넘긴다. 칩을 켜고 읽는 일은 따로 도는 스레드가 한다(touch.c).
- * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기.
+ * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불과 터치 칩도).
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit.
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
@@ -38,9 +38,12 @@ struct app {
 };
 static struct app apps[MAX_APPS], *front;
 static Surf scr = { NULL, SCR_W, SCR_H };
-static int drm = -1, fb_id, screen_off, headless, running = 1;
+static int drm = -1, fb_id, headless, running = 1;
+static volatile int screen_off;	/* 터치 스레드도 본다 */
 static char toast[96];
 static long long toast_until;
+static volatile uint32_t *gpio;
+static int chips;	/* 전원 칩과 터치 칩에 말을 걸 수 있다 */
 
 /* ---- 화면(DRM) ---- */
 static int io(unsigned long req, void *arg)
@@ -356,12 +359,22 @@ static void reap(void)
 }
 
 /* ---- 입력 ---- */
+static void light(int on)
+{
+	if (chips && touch_light(on))
+		fprintf(stderr, "화면 불을 %s 못함\n", on ? "켜지" : "끄지");
+}
+
 static void key(int k)
 {
 	if (screen_off || k == KEY_POWER) {	/* 꺼져 있을 때는 아무 버튼이나 켠다 */
 		screen_off = !screen_off;
 		tell(front, EV_FOCUS, !screen_off);
+		if (screen_off)
+			light(0);
 		redraw();
+		if (!screen_off)		/* 다 그린 뒤에 켜야 옛 그림이 번쩍이지 않는다 */
+			light(1);
 		return;
 	}
 	struct app *home = app_find("home");
@@ -376,8 +389,6 @@ static const struct { int pin, key, pressed; const char *name; } BTN[] = {
 	{ 0x16 * 8 + 0, KEY_PREV, 0, "prev" }, { 0x16 * 8 + 1, KEY_NEXT, 0, "next" },
 	{ 0x16 * 8 + 6, KEY_HOME, 1, "home" }, { 0x16 * 8 + 7, KEY_POWER, 1, "power" },
 };
-static volatile uint32_t *gpio;
-
 static void buttons(void)
 {
 	static int held[4], seen[4];
@@ -409,22 +420,51 @@ static void touched(int what, int x, int y)
 		owner = 0;
 }
 
-/* 칩을 켜고 손가락 하나를 골라 화면 자리로 바꿔 파이프에 쓴다 */
+static int touch_on(void)
+{
+	long long t = ui_ms();
+
+	if (touch_boot("/os/touch") && touch_boot("/tmp/touch"))
+		return 0;
+	fprintf(stderr, "터치 켜짐 %lldms(%lldms 걸림)\n", ui_ms(), ui_ms() - t);
+	return 1;
+}
+
+/* 칩을 켜고 손가락 하나를 골라 화면 자리로 바꿔 파이프에 쓴다. 화면이 꺼지면 칩 전원을 끄고, 켜지면 펌웨어부터 다시 넣는다 */
 static void *touch_thread(void *arg)
 {
-	int out = *(int *)arg, id = -1;
+	int out = *(int *)arg, id = -1, on, tries = 0;
 	struct ev e = { .type = EV_TOUCH };
 	long long at = 0;
 
-	if (touch_map() || (touch_boot("/os/touch") && touch_boot("/tmp/touch"))) {
+	if (!(on = touch_on())) {
 		fprintf(stderr, "터치 없이 간다(펌웨어가 없거나 칩이 답하지 않는다)\n");
 		return NULL;
 	}
-	fprintf(stderr, "터치 켜짐 %lldms\n", ui_ms());
 	for (;;) {
 		Finger f[10];
 		int n, i;
 
+		if (screen_off) {
+			if (on) {
+				if (id >= 0) {
+					id = -1;
+					e.code = T_UP;
+					(void)!write(out, &e, sizeof(e));
+				}
+				fprintf(stderr, "터치 %s\n", touch_power(0) ? "끄지 못함" : "꺼짐");
+			}
+			on = tries = 0;
+			usleep(20000);
+			continue;
+		}
+		if (!on) {
+			if (tries < 3 && !(on = touch_on()) && ++tries == 3)
+				fprintf(stderr, "터치를 다시 켜지 못함\n");
+			if (!on)
+				usleep(50000);
+			continue;
+		}
 		if (!touch_ready()) {
 			if (id >= 0 && ui_ms() - at > 500) {	/* 떼었다는 소식을 놓쳤다 */
 				id = -1;
@@ -567,7 +607,9 @@ int main(void)
 		if (!gpio)
 			fprintf(stderr, "버튼을 읽지 못함: %s\n", strerror(errno));
 		pthread_t t;
-		if (!pipe2(tp, O_CLOEXEC | O_NONBLOCK))
+		if (!(chips = !touch_map()))
+			fprintf(stderr, "전원 칩과 터치 칩의 자리를 열지 못함\n");
+		else if (light(1), !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
 			pthread_create(&t, NULL, touch_thread, &tp[1]);
 	}
 	unlink(CMD_FIFO);

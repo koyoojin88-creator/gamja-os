@@ -10,11 +10,12 @@
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
  *
- * 전원 칩은 두 레지스터만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
+ * 전원 칩은 터치 전원·클럭(0x11, 0x50)과 화면 불(0x26)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
  * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
  */
 #include "touch.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
@@ -78,12 +79,16 @@ static void i2c_w(int b) { if (b) pin_in(SDA); else pin_out(SDA, 0); H; pin_in(S
 static int  i2c_r(void)  { int b; pin_in(SDA); H; pin_in(SCL); H; b = pin(SDA); pin_out(SCL, 0); H; return b; }
 static int  i2c_byte(int v) { for (int i = 7; i >= 0; i--) i2c_w(v >> i & 1); return !i2c_r(); }
 
-/* 화면 관리자, 전원 돌보기, 기기 상태 앱이 같은 선을 흔드니 차례를 지킨다 */
+/* 화면 관리자, 전원 돌보기, 기기 상태 앱이 같은 선을 흔드니 차례를 지킨다. flock 은 한 프로그램 안의 스레드끼리는 막지 못해 하나 더 건다 */
+static pthread_mutex_t i2c_turn = PTHREAD_MUTEX_INITIALIZER;
+static void i2c_take(void) { pthread_mutex_lock(&i2c_turn); flock(i2c_lock, LOCK_EX); }
+static void i2c_give(void) { flock(i2c_lock, LOCK_UN); pthread_mutex_unlock(&i2c_turn); }
+
 int touch_pmu(int r)
 {
 	int ok, v = 0;
 
-	flock(i2c_lock, LOCK_EX);
+	i2c_take();
 	i2c_st();
 	ok = i2c_byte(0x74 << 1) & i2c_byte(r);
 	i2c_st();
@@ -93,7 +98,7 @@ int touch_pmu(int r)
 	i2c_w(1);
 	i2c_sp();
 	spin(200);
-	flock(i2c_lock, LOCK_UN);
+	i2c_give();
 	return ok ? v : -1;
 }
 
@@ -101,13 +106,23 @@ int touch_pmu_wr(int r, int v)
 {
 	int ok;
 
-	flock(i2c_lock, LOCK_EX);
+	i2c_take();
 	i2c_st();
 	ok = i2c_byte(0x74 << 1) & i2c_byte(r) & i2c_byte(v);
 	i2c_sp();
 	spin(200);
-	flock(i2c_lock, LOCK_UN);
+	i2c_give();
 	return ok;
+}
+
+/* 화면 뒤의 불. iOS 는 전원 칩 0x26 에서 0xC3 을 지우고, 켤 때 비트 0 을 세운다. 밝기(0x25)는 iBSS 가 둔 그대로 쓴다 */
+int touch_light(int on)
+{
+	int v = touch_pmu(0x26);
+
+	if (v != 4 && v != 5)		/* 알던 값이 아니면 쓰지 않는다 */
+		return -1;
+	return touch_pmu_wr(0x26, on ? 5 : 4) && touch_pmu(0x26) == (on ? 5 : 4) ? 0 : -1;
 }
 
 /* 0x50 은 전원 칩 0번 핀의 기능이다. 0x04 가 기준 시계(32kHz) 내보내기, 0x02 는 그냥 켜짐이라 시계가 나오지 않는다 */

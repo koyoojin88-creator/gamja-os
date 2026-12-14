@@ -12,13 +12,13 @@ These screens were captured in a virtual machine. The values on the desk board a
 
 ## What works
 
-As of 2026-12-14. This is an early hobby project and does not replace a daily phone.
+As of 2026-12-15. This is an early hobby project and does not replace a daily phone.
 
 | Feature | State |
 |---|---|
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
-| Power button turning the screen off and on | works |
+| Power button turning the screen off and on | works. The backlight and the touch chip are switched off too (battery draw 195 mA → 157 mA) |
 | USB to a computer (serial shell, file push) | works |
 | Home screen, clock, device status, desk board, drawing pad | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |

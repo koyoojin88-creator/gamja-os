@@ -6,6 +6,7 @@
  *   bat raw 번호…  잔량계 값을 날것으로
  *   bat adc        전원 칩으로 잰 전압(시스템, 배터리)과 USB 데이터 선 둘
  *   bat watch      전원 칩의 한도(0x27)와 상태(0x06)를 0.03초쯤마다 읽어 바뀔 때만 적는다
+ *   bat light 0|1  화면 뒤의 불을 끄고 켠다
  *   bat pmu 처음 끝   전원 칩 레지스터. 1~4 는 읽으면 지워지니 건너뛴다
  */
 #include "../os/battery.h"
@@ -53,6 +54,8 @@ int main(int c, char **v)
 		printf("시스템 %dmV, 배터리 %dmV, D+ %dmV, D- %dmV%s\n", battery_adc(0), battery_adc(4), p, m, e ? " 실패" : "");
 		return 0;
 	}
+	if (c > 2 && !strcmp(v[1], "light"))
+		return touch_light(atoi(v[2])) ? puts("안 됨"), 1 : 0;
 	if (c > 3 && !strcmp(v[1], "pmu")) {
 		for (int r = strtol(v[2], NULL, 16), e = strtol(v[3], NULL, 16); r <= e; r++)
 			if (r < 1 || r > 4)

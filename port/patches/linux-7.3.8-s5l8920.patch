@@ -1,0 +1,415 @@
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+index ffbc7f386..edb153145 100644
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -439,6 +439,8 @@ source "arch/arm/mach-realtek/Kconfig"
+ 
+ source "arch/arm/mach-rpc/Kconfig"
+ 
++source "arch/arm/mach-s5l8920/Kconfig"
++
+ source "arch/arm/mach-rockchip/Kconfig"
+ 
+ source "arch/arm/mach-s3c/Kconfig"
+diff --git a/arch/arm/mach-s5l8920/Kconfig b/arch/arm/mach-s5l8920/Kconfig
+new file mode 100644
+index 000000000..eb00c58ef
+--- /dev/null
++++ b/arch/arm/mach-s5l8920/Kconfig
+@@ -0,0 +1,10 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config ARCH_S5L8920
++	bool "Apple S5L8920 (iPhone 3GS)"
++	depends on ARCH_MULTI_V7
++	select ARM_VIC
++	select S5L8920_TIMER
++	help
++	  Apple S5L8920 SoC used in the iPhone 3GS (iPhone2,1).
++	  Boots tethered from a patched iBSS; the display is the
++	  framebuffer the boot chain left running.
+diff --git a/drivers/clocksource/Kconfig b/drivers/clocksource/Kconfig
+index d9c76dd44..dc6aec650 100644
+--- a/drivers/clocksource/Kconfig
++++ b/drivers/clocksource/Kconfig
+@@ -824,4 +824,11 @@ choice
+ 
+ endchoice
+ 
++config S5L8920_TIMER
++	bool "Apple S5L8920 timer" if COMPILE_TEST
++	select TIMER_OF
++	help
++	  64-bit tick counter and one-shot event timer of the Apple S5L8920
++	  SoC (iPhone 3GS).
++
+ endmenu
+diff --git a/drivers/clocksource/Makefile b/drivers/clocksource/Makefile
+index b46376af6..eb82c0487 100644
+--- a/drivers/clocksource/Makefile
++++ b/drivers/clocksource/Makefile
+@@ -96,3 +96,4 @@ obj-$(CONFIG_EP93XX_TIMER)		+= timer-ep93xx.o
+ obj-$(CONFIG_RALINK_TIMER)		+= timer-ralink.o
+ obj-$(CONFIG_NXP_STM_TIMER)		+= timer-nxp-stm.o
+ obj-$(CONFIG_RTK_SYSTIMER)		+= timer-realtek.o
++obj-$(CONFIG_S5L8920_TIMER)		+= timer-s5l8920.o
+diff --git a/drivers/clocksource/timer-s5l8920.c b/drivers/clocksource/timer-s5l8920.c
+new file mode 100644
+index 000000000..adb562bfb
+--- /dev/null
++++ b/drivers/clocksource/timer-s5l8920.c
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Apple S5L8920 (iPhone 3GS) timer.
++ *
++ * 타이머 블록(0xBF100000)의 두 가지를 쓴다.
++ *  - +0x200/+0x204: 64비트로 계속 올라가는 틱 카운터, 24MHz. 시간 기준(clocksource)과 sched_clock 으로 쓴다.
++ *  - +0x208: 이벤트 타이머의 남은 틱, +0x220: 1 을 쓰면 시작, 2 를 쓰면 멈추고 인터럽트를 받은 것으로 한다.
++ *    끝나면 VIC0 6번 인터럽트가 온다. 한 번짜리(oneshot)로만 쓴다.
++ * 레지스터 자리와 뜻은 openiBoot 소스에서 알아냈다. 이벤트 타이머 인터럽트와 틱 24MHz 는
++ * 2026-12-13 기기에서 확인했다(맥 126.04초 동안 폰 126.04초).
++ */
++#include <linux/clockchips.h>
++#include <linux/clocksource.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/irq.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/of_irq.h>
++#include <linux/sched_clock.h>
++
++#define TICKS_LO	0x200
++#define TICKS_HI	0x204
++#define EV_COUNT	0x208
++#define EV_CTRL		0x220
++#define EV_START	1
++#define EV_STOP		2
++
++static void __iomem *s5l_base;
++
++static u64 notrace s5l_read_ticks(void)
++{
++	u32 hi, lo, hi2;
++
++	/* 아래 32비트를 읽는 사이 위 32비트가 넘어가면 다시 읽는다 */
++	do {
++		hi = readl_relaxed(s5l_base + TICKS_HI);
++		lo = readl_relaxed(s5l_base + TICKS_LO);
++		hi2 = readl_relaxed(s5l_base + TICKS_HI);
++	} while (hi != hi2);
++	return ((u64)hi << 32) | lo;
++}
++
++static u64 s5l_cs_read(struct clocksource *cs)
++{
++	return s5l_read_ticks();
++}
++
++static struct clocksource s5l_cs = {
++	.name	= "s5l8920-ticks",
++	.rating	= 300,
++	.read	= s5l_cs_read,
++	.mask	= CLOCKSOURCE_MASK(64),
++	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
++};
++
++static int s5l_set_next_event(unsigned long delta, struct clock_event_device *evt)
++{
++	writel_relaxed(delta, s5l_base + EV_COUNT);
++	writel(EV_START, s5l_base + EV_CTRL);
++	return 0;
++}
++
++static int s5l_shutdown(struct clock_event_device *evt)
++{
++	writel(EV_STOP, s5l_base + EV_CTRL);
++	return 0;
++}
++
++static struct clock_event_device s5l_ce = {
++	.name			= "s5l8920-event",
++	.features		= CLOCK_EVT_FEAT_ONESHOT,
++	.rating			= 300,
++	.set_next_event		= s5l_set_next_event,
++	.set_state_shutdown	= s5l_shutdown,
++	.set_state_oneshot	= s5l_shutdown,
++	.tick_resume		= s5l_shutdown,
++};
++
++static irqreturn_t s5l_timer_irq(int irq, void *dev_id)
++{
++	struct clock_event_device *evt = dev_id;
++
++	writel(EV_STOP, s5l_base + EV_CTRL);	/* 받았다고 알린다 */
++	evt->event_handler(evt);
++	return IRQ_HANDLED;
++}
++
++static int __init s5l8920_timer_init(struct device_node *np)
++{
++	u32 rate = 24000000;
++	int irq, ret;
++
++	s5l_base = of_iomap(np, 0);
++	if (!s5l_base) {
++		pr_err("s5l8920-timer: cannot map registers\n");
++		return -ENXIO;
++	}
++	of_property_read_u32(np, "clock-frequency", &rate);
++
++	irq = irq_of_parse_and_map(np, 0);
++	if (!irq) {
++		pr_err("s5l8920-timer: no interrupt\n");
++		return -EINVAL;
++	}
++
++	writel(EV_STOP, s5l_base + EV_CTRL);
++
++	sched_clock_register(s5l_read_ticks, 64, rate);
++	ret = clocksource_register_hz(&s5l_cs, rate);
++	if (ret)
++		return ret;
++
++	ret = request_irq(irq, s5l_timer_irq, IRQF_TIMER, "s5l8920-timer", &s5l_ce);
++	if (ret)
++		return ret;
++
++	s5l_ce.cpumask = cpu_possible_mask;
++	s5l_ce.irq = irq;
++	clockevents_config_and_register(&s5l_ce, rate, 0x10, 0xffffffff);
++
++	pr_info("s5l8920-timer: %u Hz, irq %d\n", rate, irq);
++	return 0;
++}
++TIMER_OF_DECLARE(s5l8920, "apple,s5l8920-timer", s5l8920_timer_init);
+diff --git a/drivers/phy/Kconfig b/drivers/phy/Kconfig
+index d142e16bb..6904137ad 100644
+--- a/drivers/phy/Kconfig
++++ b/drivers/phy/Kconfig
+@@ -154,6 +154,14 @@ config PHY_PISTACHIO_USB
+ 	help
+ 	  Enable this to support the USB2.0 PHY on the IMG Pistachio SoC.
+ 
++config PHY_S5L8920_USB
++	tristate "Apple S5L8920 USB 2.0 PHY"
++	depends on ARCH_S5L8920 || COMPILE_TEST
++	depends on OF && HAS_IOMEM
++	select GENERIC_PHY
++	help
++	  USB device PHY of the Apple S5L8920 SoC (iPhone 3GS).
++
+ config PHY_SNPS_EUSB2
+ 	tristate "SNPS eUSB2 PHY Driver"
+ 	depends on OF && (ARCH_EXYNOS || ARCH_QCOM || COMPILE_TEST)
+diff --git a/drivers/phy/Makefile b/drivers/phy/Makefile
+index d7aa516bc..fa8082618 100644
+--- a/drivers/phy/Makefile
++++ b/drivers/phy/Makefile
+@@ -17,6 +17,7 @@ obj-$(CONFIG_PHY_LPC18XX_USB_OTG)	+= phy-lpc18xx-usb-otg.o
+ obj-$(CONFIG_PHY_NXP_PTN3222)		+= phy-nxp-ptn3222.o
+ obj-$(CONFIG_PHY_NXP_TJA1145)		+= phy-nxp-tja1145.o
+ obj-$(CONFIG_PHY_PISTACHIO_USB)		+= phy-pistachio-usb.o
++obj-$(CONFIG_PHY_S5L8920_USB)		+= phy-s5l8920-usb.o
+ obj-$(CONFIG_PHY_SNPS_EUSB2)		+= phy-snps-eusb2.o
+ obj-$(CONFIG_PHY_XGENE)			+= phy-xgene.o
+ 
+diff --git a/drivers/phy/phy-s5l8920-usb.c b/drivers/phy/phy-s5l8920-usb.c
+new file mode 100644
+index 000000000..cb5b6b5e8
+--- /dev/null
++++ b/drivers/phy/phy-s5l8920-usb.c
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Apple S5L8920 (iPhone 3GS) USB 2.0 device PHY.
++ *
++ * iBSS 가 우리를 USB 로 받았으니 부팅 때 PHY 와 클럭은 이미 켜져 있다. 그래서 iBSS 가 둔 값을 그대로 쓰고
++ * 클럭 게이트만 켜져 있는지 본다(2026-12-13 기기에서 이대로 맥과 고속으로 붙었다).
++ * 끄는 동작은 일부러 비워 두었다. 잘못 끄면 DFU 부터 다시 해야 한다.
++ * 블록 자리(0x86000000)와 클럭 게이트 번호는 openiBoot 소스에서 알아냈다.
++ */
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/phy/phy.h>
++#include <linux/platform_device.h>
++
++/* 부팅 기록에 남기는 PHY 레지스터 */
++#define PHY_PWR		0x00
++#define PHY_CLK		0x04
++#define PHY_RST		0x08
++#define PHY_UNK1C	0x1c
++#define PHY_UNK44	0x44
++
++#define GATE_ON			0xf
++
++struct s5l_usbphy {
++	struct device *dev;
++	void __iomem *base;
++	void __iomem *gate;
++};
++
++static void s5l_usbphy_show(struct s5l_usbphy *p, const char *when)
++{
++	dev_info(p->dev, "%s gate %x pwr %x clk %x rst %x 1c %x 44 %x\n", when,
++		 readl(p->gate), readl(p->base + PHY_PWR),
++		 readl(p->base + PHY_CLK), readl(p->base + PHY_RST),
++		 readl(p->base + PHY_UNK1C), readl(p->base + PHY_UNK44));
++}
++
++/*
++ * iBSS 는 이 컨트롤러로 우리 커널을 받았으므로 그때 쓴 값이 정답지다.
++ * dwc2 가 리셋하기 전에 읽어 둔다(dma 는 iBSS 가 쓴 버퍼 주소).
++ */
++static void s5l_usbphy_show_otg(struct device *dev)
++{
++	void __iomem *otg = ioremap(0x86100000, 0x1000);
++
++	if (!otg)
++		return;
++	dev_info(dev, "ibss otg %x ahb %x cfg %x\n", readl(otg),
++		 readl(otg + 0x008), readl(otg + 0x00c));
++	dev_info(dev, "ibss msk %x rxf %x txf %x\n", readl(otg + 0x018),
++		 readl(otg + 0x024), readl(otg + 0x028));
++	dev_info(dev, "ibss dcf %x dct %x dst %x\n", readl(otg + 0x800),
++		 readl(otg + 0x804), readl(otg + 0x808));
++	dev_info(dev, "ibss o0 %x siz %x dma %x\n", readl(otg + 0xb00),
++		 readl(otg + 0xb10), readl(otg + 0xb14));
++	dev_info(dev, "ibss i0 %x siz %x dma %x\n", readl(otg + 0x900),
++		 readl(otg + 0x910), readl(otg + 0x914));
++	iounmap(otg);
++}
++
++static int s5l_usbphy_init(struct phy *phy)
++{
++	struct s5l_usbphy *p = phy_get_drvdata(phy);
++	u32 v;
++
++	v = readl(p->gate);
++	if ((v & GATE_ON) != GATE_ON)
++		writel(v | GATE_ON, p->gate);
++
++	return 0;
++}
++
++static const struct phy_ops s5l_usbphy_ops = {
++	.init	= s5l_usbphy_init,
++	.owner	= THIS_MODULE,
++};
++
++static int s5l_usbphy_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct phy_provider *provider;
++	struct s5l_usbphy *p;
++	struct phy *phy;
++
++	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	p->dev = dev;
++
++	p->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(p->base))
++		return PTR_ERR(p->base);
++	p->gate = devm_platform_ioremap_resource(pdev, 1);
++	if (IS_ERR(p->gate))
++		return PTR_ERR(p->gate);
++
++	s5l_usbphy_show(p, "iBSS");
++
++	s5l_usbphy_show_otg(dev);
++
++	phy = devm_phy_create(dev, NULL, &s5l_usbphy_ops);
++	if (IS_ERR(phy))
++		return PTR_ERR(phy);
++	phy_set_bus_width(phy, 16);
++	phy_set_drvdata(phy, p);
++
++	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
++	return PTR_ERR_OR_ZERO(provider);
++}
++
++static const struct of_device_id s5l_usbphy_of_match[] = {
++	{ .compatible = "apple,s5l8920-usb-phy" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, s5l_usbphy_of_match);
++
++static struct platform_driver s5l_usbphy_driver = {
++	.probe	= s5l_usbphy_probe,
++	.driver	= {
++		.name		= "s5l8920-usb-phy",
++		.of_match_table	= s5l_usbphy_of_match,
++	},
++};
++module_platform_driver(s5l_usbphy_driver);
++
++MODULE_DESCRIPTION("Apple S5L8920 USB 2.0 PHY");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index 102169b40..e62b6cb1b 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -3190,6 +3190,13 @@ static void dwc2_hsotg_epint(struct dwc2_hsotg *hsotg, unsigned int idx,
+ 	}
+ }
+ 
++static bool s5l_rearm = true;
++module_param(s5l_rearm, bool, 0644);
++MODULE_PARM_DESC(s5l_rearm, "Queue the EP0 setup request again after every bus reset");
++
++static void kill_all_requests(struct dwc2_hsotg *hsotg,
++			      struct dwc2_hsotg_ep *ep, int result);
++
+ /**
+  * dwc2_hsotg_irq_enumdone - Handle EnumDone interrupt (enumeration done)
+  * @hsotg: The device state.
+@@ -3267,6 +3274,8 @@ static void dwc2_hsotg_irq_enumdone(struct dwc2_hsotg *hsotg)
+ 
+ 	/* ensure after enumeration our EP0 is active */
+ 
++	if (s5l_rearm)
++		kill_all_requests(hsotg, hsotg->eps_out[0], -ECONNRESET);
+ 	dwc2_hsotg_enqueue_setup(hsotg);
+ 
+ 	dev_dbg(hsotg->dev, "EP0: DIEPCTL0=0x%08x, DOEPCTL0=0x%08x\n",
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+index 091bfcfef..44bd5fea3 100644
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -303,7 +303,33 @@ static void dwc2_set_stm32mp15_hsotg_params(struct dwc2_hsotg *hsotg)
+ 	p->hird_threshold_en = false;
+ }
+ 
++static bool s5l_pio = true;
++module_param(s5l_pio, bool, 0644);
++MODULE_PARM_DESC(s5l_pio, "Apple S5L8920: use PIO instead of DMA");
++
++static bool s5l_single;
++module_param(s5l_single, bool, 0644);
++MODULE_PARM_DESC(s5l_single, "Apple S5L8920: single AHB transfers instead of INCR8");
++
++static void dwc2_set_s5l8920_params(struct dwc2_hsotg *hsotg)
++{
++	struct dwc2_core_params *p = &hsotg->params;
++
++	p->otg_caps.hnp_support = false;
++	p->otg_caps.srp_support = false;
++	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
++	p->no_clock_gating = true;
++	p->lpm = false;
++	p->phy_utmi_width = 16;
++	p->ahbcfg = (s5l_single ? GAHBCFG_HBSTLEN_SINGLE : GAHBCFG_HBSTLEN_INCR8)
++		    << GAHBCFG_HBSTLEN_SHIFT;
++	p->g_dma_desc = false;
++	if (s5l_pio)
++		p->g_dma = false;
++}
++
+ const struct of_device_id dwc2_of_match_table[] = {
++	{ .compatible = "apple,s5l8920-otg", .data = dwc2_set_s5l8920_params },
+ 	{ .compatible = "brcm,bcm2835-usb", .data = dwc2_set_bcm_params },
+ 	{ .compatible = "hisilicon,hi6220-usb", .data = dwc2_set_his_params },
+ 	{ .compatible = "ingenic,jz4775-otg", .data = dwc2_set_jz4775_params },

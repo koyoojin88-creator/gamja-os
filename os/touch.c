@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * 3GS 터치 칩(Zephyr2, 멀티터치 N1F54) 드라이버.
+ *
+ * 칩은 켤 때마다 펌웨어를 넣어 줘야 한다. 순서는 이렇다.
+ *   전원(PMU 0x11 의 0x40)·클럭(PMU 0x50) → 리셋(GPIO 14.1)을 놓음 → 칩이 ATN(GPIO 16.4)을 내림
+ *   → 펌웨어 → 근접 보정값 → 화면 보정값(묶음마다 4BC1 이면 받은 것) → 보정 명령 → 실행 → 손가락 프레임
+ * 칩과 주고받는 절차는 openiBoot plat-s5l8900/multitouch-z2.c(아이폰 3G, GPL-3.0-or-later)를 보고 다시 썼다.
+ * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
+ *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
+ *
+ * 전원 칩은 두 레지스터만 쓰고, 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
+ * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
+ */
+#include "touch.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef volatile uint32_t reg;
+static reg *gpio, *spi, *clk;
+int t_verbose, t_mode = 0, t_fast = 6, t_slow = 240;
+#define LOG(...) do { if (t_verbose) printf(__VA_ARGS__); } while (0)
+
+#define PIN(port, n) (8 * 0x##port + (n))
+#define SCL PIN(04, 0)
+#define SDA PIN(04, 1)
+#define CS  PIN(13, 0)
+#define RST PIN(14, 1)
+#define ATN PIN(16, 4)
+
+static long long us(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+static void spin(int n) { long long e = us() + n; while (us() < e) ; }
+
+static void pin_in(int p)  { gpio[p] = (gpio[p] & ~0x27E) | 0x210; }
+static void pin_out(int p, int v) { gpio[p] = (gpio[p] & ~0x27F) | 0x212 | v; }
+static int  pin(int p)     { return gpio[p] & 1; }
+int touch_ready(void)      { return !pin(ATN); }
+
+int touch_map(void)
+{
+	static const uint32_t at[3] = { 0x83000000, 0x82100000, 0xBF100000 };
+	reg **to[3] = { &gpio, &spi, &clk };
+	int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1;
+	for (int i = 0; i < 3; i++) {
+		void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, at[i]);
+
+		if (p == MAP_FAILED)
+			return -1;
+		*to[i] = p;
+	}
+	close(fd);
+	return (clk[0x78 / 4 + 0xA] & 0xF) == 0xF ? 0 : -1;	/* SPI1 클럭이 꺼져 있으면 읽다가 멈출 수 있다 */
+}
+
+/* ---- 전원 칩: i2c0 을 손으로 흔든다(주소 0x74) ---- */
+#define H spin(20)
+static void i2c_st(void) { pin_in(SDA); pin_in(SCL); H; pin_out(SDA, 0); H; pin_out(SCL, 0); H; }
+static void i2c_sp(void) { pin_out(SDA, 0); H; pin_in(SCL); H; pin_in(SDA); H; }
+static void i2c_w(int b) { if (b) pin_in(SDA); else pin_out(SDA, 0); H; pin_in(SCL); H; pin_out(SCL, 0); H; }
+static int  i2c_r(void)  { int b; pin_in(SDA); H; pin_in(SCL); H; b = pin(SDA); pin_out(SCL, 0); H; return b; }
+static int  i2c_byte(int v) { for (int i = 7; i >= 0; i--) i2c_w(v >> i & 1); return !i2c_r(); }
+
+int touch_pmu(int r)
+{
+	int ok, v = 0;
+
+	i2c_st();
+	ok = i2c_byte(0x74 << 1) & i2c_byte(r);
+	i2c_st();
+	ok &= i2c_byte(0x74 << 1 | 1);
+	for (int i = 0; i < 8; i++)
+		v = v << 1 | i2c_r();
+	i2c_w(1);
+	i2c_sp();
+	spin(200);
+	return ok ? v : -1;
+}
+
+static int pmu_wr(int r, int v)
+{
+	int ok;
+
+	i2c_st();
+	ok = i2c_byte(0x74 << 1) & i2c_byte(r) & i2c_byte(v);
+	i2c_sp();
+	spin(200);
+	return ok;
+}
+
+int touch_power(int on)
+{
+	int a = touch_pmu(0x11), b = touch_pmu(0x50);
+
+	LOG("PMU [11]=%02x [50]=%02x\n", a, b);
+	if ((a & ~0x40) != 0xBE || (b != 0x11 && b != 0x13)) {
+		LOG("알던 값이 아니라 아무것도 쓰지 않았다\n");
+		return -1;
+	}
+	pin_out(RST, 0);
+	pin_out(CS, on);
+	if (on)
+		return pmu_wr(0x11, a | 0x40) && pmu_wr(0x50, 0x13) && touch_pmu(0x11) == 0xFE && touch_pmu(0x50) == 0x13 ? 0 : -1;
+	return pmu_wr(0x50, 0x11) && pmu_wr(0x11, a & ~0x40) ? 0 : -1;
+}
+
+void touch_reset(void)
+{
+	pin_out(RST, 0);
+	usleep(200000);
+	pin_in(RST);
+	usleep(15000);
+}
+
+/* ---- SPI1 ---- */
+enum { CTRL = 0, CFG = 1, STATUS = 2, SPIN = 3, TXD = 4, RXD = 8, DIV = 12, RXCNT = 13, DELAY = 14, TXCNT = 19 };
+
+void touch_regs(const char *t)
+{
+	printf("%s: CTRL %x CFG %x STATUS %x PIN %x DIV %x RXCNT %x DELAY %x TXCNT %x\n", t, spi[CTRL], spi[CFG], spi[STATUS],
+	       spi[SPIN], spi[DIV], spi[RXCNT], spi[DELAY], spi[TXCNT]);
+	printf("GPIO: SCL %x SDA %x CS %x RST %x ATN %x\n", gpio[SCL], gpio[SDA], gpio[CS], gpio[RST], gpio[ATN]);
+}
+
+/* 실행(CTRL 1)을 먼저 하고 나서 보낼 것을 채워야 한다. 거꾸로 하면 채운 것이 사라진다(2026-12-13 기기에서 확인) */
+int touch_talk(const uint8_t *tx, uint8_t *rx, int n, int divider)
+{
+	uint32_t cfg = 0x18 | 0x20 | 0x4000 | (t_mode == 3 ? 6 : 0);	/* 주인 쪽, 인터럽트 방식, 24MHz */
+	int s = 0, r = 0;
+
+	spi[CTRL] = 0;
+	spi[DIV] = divider;
+	spi[SPIN] = 2;
+	spi[CTRL] = 0xC;
+	spi[STATUS] = 0x40000F;
+	spi[CFG] = cfg;
+	spi[RXCNT] = n;
+	spi[TXCNT] = n;
+	pin_out(CS, 0);
+	spin(5);
+	spi[CTRL] = 1;
+	spi[CFG] = cfg | 0x200180;
+	for (long long e = us() + 50000 + n * 8LL * divider / 12; r < n && us() < e; ) {
+		int have = spi[STATUS] >> 11 & 0x1F;
+
+		while (have-- > 0 && r < n) {
+			uint8_t b = spi[RXD];
+
+			if (rx)
+				rx[r] = b;
+			r++;
+		}
+		while (s < n && s - r < 16)
+			spi[TXD] = tx[s++];
+	}
+	spin(10);
+	pin_out(CS, 1);
+	spi[CFG] = cfg;
+	spi[CTRL] = 0;
+	spi[STATUS] = spi[STATUS];
+	return r == n ? 0 : -1;
+}
+
+static int wait_atn(int ms)
+{
+	for (long long e = us() + ms * 1000LL; us() < e; )
+		if (touch_ready())
+			return 1;
+		else if (ms > 3)
+			usleep(200);
+	return 0;
+}
+
+static void hex(const char *t, const uint8_t *b, int n)
+{
+	if (!t_verbose)
+		return;
+	printf("%s", t);
+	for (int i = 0; i < n; i++)
+		printf(" %02X", b[i]);
+	puts("");
+}
+
+/* ---- 부트로더(HBPP) ---- */
+static int ack(int ms)
+{
+	static const uint8_t t[2] = { 0x1A, 0xA1 };
+	uint8_t r[2];
+	int came = wait_atn(ms);
+
+	touch_talk(t, r, 2, t_slow);
+	LOG("  ATN %s, 답 %02X%02X\n", came ? "옴" : "안 옴", r[0], r[1]);
+	return r[0] << 8 | r[1];
+}
+
+static void be16(uint8_t *p, unsigned v) { p[0] = v >> 8; p[1] = v; }
+static void mid32(uint8_t *p, uint32_t v) { be16(p, v & 0xFFFF); be16(p + 2, v >> 16); }	/* 16비트끼리 자리를 바꾼 순서 */
+static unsigned sum(const uint8_t *p, int n) { unsigned s = 0; while (n--) s += *p++; return s; }
+
+static int send_block(uint32_t addr, const uint8_t *d, int n)
+{
+	uint8_t o[0x400 + 16];
+
+	o[0] = 0x18; o[1] = 0xE1;
+	o[2] = 0x30; o[3] = 0x01;
+	be16(o + 4, n / 4);
+	mid32(o + 6, addr);
+	be16(o + 10, sum(o + 4, 6));
+	for (int i = 0; i < n; i++)
+		o[12 + i] = d[i ^ 1];
+	mid32(o + 12 + n, sum(o + 12, n));
+	for (int i = 0; i < 5; i++)
+		if (touch_talk(o, NULL, n + 16, t_fast) == 0 && ack(200) == 0x4BC1)
+			return 0;
+	return -1;
+}
+
+static uint32_t rd_reg(uint32_t a)
+{
+	uint8_t t[8] = { 0x1C, 0x73 }, k[8] = { 0x1A, 0xA1, 0x18, 0xE1, 0x18, 0xE1, 0x18, 0xE1 }, r[8];
+
+	mid32(t + 2, a);
+	be16(t + 6, sum(t + 2, 4));
+	touch_talk(t, r, 8, t_slow);
+	wait_atn(100);
+	touch_talk(k, r, 8, t_slow);
+	hex("  레지스터 답", r, 8);
+	return (uint32_t)r[4] << 24 | r[5] << 16 | r[2] << 8 | r[3];
+}
+
+static int wr_reg(uint32_t a, uint32_t v, uint32_t mask)
+{
+	uint8_t t[16] = { 0x1E, 0x33 }, r[16];
+
+	mid32(t + 2, a);
+	mid32(t + 6, mask);
+	mid32(t + 10, v);
+	be16(t + 14, sum(t + 2, 12));
+	touch_talk(t, r, 16, t_slow);
+	return ack(100) == 0x4AD1 ? 0 : -1;
+}
+
+static int load(const char *dir, const char *name, uint8_t *b, int max)
+{
+	char p[256];
+	int fd, n = 0, r;
+
+	snprintf(p, sizeof(p), "%s/%s", dir, name);
+	fd = open(p, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	while (n < max && (r = read(fd, b + n, max - n)) > 0)
+		n += r;
+	close(fd);
+	return n;
+}
+
+/* ---- 펌웨어가 돈 뒤의 대화: 16바이트 명령, 끝 두 바이트가 합(작은 쪽 먼저) ---- */
+static int counter = 1;
+
+static int cmd16(uint8_t *t, uint8_t *r)
+{
+	unsigned s = sum(t, 14);
+
+	t[14] = s; t[15] = s >> 8;
+	touch_talk(t, r, 16, t_slow);
+	return (r[14] | r[15] << 8) == (int)(sum(r, 14) & 0xFFFF) ? 0 : -1;
+}
+
+int touch_report(int id, uint8_t *out, int max)
+{
+	uint8_t t[16], r[16], a[700], b[700];
+	int n = -1;
+
+	for (int i = 0; i < 4 && n < 0; i++) {
+		memset(t, 0, 16); t[0] = 0xE3; t[1] = id;
+		cmd16(t, r);
+		spin(50);
+		if (cmd16(t, r) == 0 && r[0] == 0xE3 && !r[2])
+			n = r[3] | r[4] << 8;
+	}
+	hex("  정보 답", r, 16);
+	if (n < 0 || n > max || n > 600)
+		return -1;
+	for (int i = 0; i < 4; i++) {
+		int total = n < 12 ? 16 : n + 5;
+		unsigned s;
+
+		memset(t, 0, 16); t[0] = n < 12 ? 0xE6 : 0xE7; t[1] = id; t[3] = n; t[4] = n >> 8;
+		cmd16(t, r);
+		spin(50);
+		memset(a, 0, sizeof(a));
+		memcpy(a, t, 5);
+		a[2] = 1;
+		s = sum(t, 5);
+		a[total - 2] = s; a[total - 1] = s >> 8;
+		touch_talk(a, b, total, t_slow);
+		if ((b[total - 2] | b[total - 1] << 8) == (int)(sum(b, total - 2) & 0xFFFF)) {
+			memcpy(out, b + 3, n);
+			return n;
+		}
+	}
+	return -1;
+}
+
+int touch_boot(const char *dir)
+{
+	static uint8_t fw[70000], prox[256], cal[1024];
+	int n = load(dir, "n88-touch.fw", fw, sizeof(fw)), np = load(dir, "proxcal.bin", prox, sizeof(prox)),
+	    nc = load(dir, "cal.bin", cal, sizeof(cal)), ok = 0;
+	uint8_t t[16], r[16];
+	uint32_t ver;
+
+	LOG("펌웨어 %d, 근접 보정 %d, 화면 보정 %d 바이트\n", n, np, nc);
+	if (n < 1000 || np <= 0 || nc <= 0 || touch_power(1))
+		return -1;
+	usleep(20000);
+	for (int i = 0; i < 4 && !ok; i++) {
+		touch_reset();
+		LOG("리셋 %d: ATN %d\n", i + 1, !touch_ready());
+		for (int k = 0; k < 8 && touch_ready(); k++)
+			ack(1);
+		for (int k = 0; k < 2 && !ok; k++) {
+			long long a = us();
+			int e = touch_talk(fw, NULL, n, t_fast);
+
+			LOG("펌웨어 보냄: %s, %lldms\n", e ? "다 못 보냄" : "됨", (us() - a) / 1000);
+			ok = ack(300) == 0x4BC1;
+		}
+	}
+	if (!ok)
+		return -2;
+	if (send_block(0x400180, prox, (np + 3) & ~3) || send_block(0x400200, cal, (nc + 3) & ~3))
+		return -3;
+	ver = rd_reg(0x10008FFC);
+	LOG("칩 판 %08X\n", ver);
+	if (ver != 0x5A020028 && (wr_reg(0x10001C04, 0x16E4, 0x1FFF) || wr_reg(0x10001C08, 0x840000, 0xFF0000) ||
+				  wr_reg(0x1000300C, 0x05, 0x85) || wr_reg(0x1000304C, 0x20, 0xFFFFFFFF)))
+		return -4;
+	t[0] = 0x1F; t[1] = 0x01;				/* 보정 */
+	touch_talk(t, r, 2, t_slow);
+	usleep(65000);
+	LOG("보정:\n");
+	ack(100);
+	memcpy(t, (uint8_t[]){ 0x1D, 0x53, 0x18, 0, 0x10, 0, 0, 1, 0, 0 }, 10);	/* 실행 */
+	be16(t + 10, sum(t + 2, 8));
+	touch_talk(t, r, 12, t_slow);
+	usleep(2000);
+	for (int i = 0; i < 8; i++) {
+		memset(t, 0, 16); t[0] = 0xE2;
+		if (cmd16(t, r) == 0 && r[0] == 0xE2) {
+			LOG("펌웨어가 돈다: 판 %d, 가장 긴 묶음 %d\n", r[2], r[3] | r[4] << 8);
+			counter = 1;
+			return 0;
+		}
+		hex("  판 묻기 답", r, 16);
+		usleep(3000);
+	}
+	return -5;
+}
+
+int touch_read(Finger *f, int max)
+{
+	static uint8_t a[700], b[700];
+	uint8_t t[16] = { 0xEB, counter }, r[16], *h = b + 5;
+	int len, n = -1, total;
+	unsigned s = 0xEB + counter + 1;
+
+	if (cmd16(t, r) == 0 && (len = r[1] | r[2] << 8) && len + 5 <= (int)sizeof(a)) {
+		total = len + 5;
+		memset(a, 0, total);
+		a[0] = 0xEB; a[1] = counter; a[2] = 1;
+		a[total - 2] = s; a[total - 1] = s >> 8;
+		touch_talk(a, b, total, t_slow);
+		hex("  프레임", b, total);
+		if ((b[0] == 0xEA || b[0] == 0xEB) && !(sum(b, 5) & 0xFF) &&
+		    (b[total - 2] | b[total - 1] << 8) == (int)(sum(h, total - 7) & 0xFFFF) && (h[0] == 0x44 || h[0] == 0x43)) {
+			n = total > 5 + 18 ? h[16] : 0;
+			for (int i = 0; i < n && i < max; i++) {
+				const uint8_t *p = h + h[2] + i * h[17];
+
+				if (p + 8 > b + total) {
+					n = i;
+					break;
+				}
+				f[i] = (Finger){ p[0], p[1], (int16_t)(p[4] | p[5] << 8), (int16_t)(p[6] | p[7] << 8) };
+			}
+			n = n > max ? max : n;
+		}
+	} else {
+		hex("  길이 답", r, 16);
+	}
+	counter = 3 - counter;
+	return n;
+}

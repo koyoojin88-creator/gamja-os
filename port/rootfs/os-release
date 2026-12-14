@@ -1,0 +1,6 @@
+NAME="Gamja OS"
+VERSION="1.0 (French Fries)"
+VERSION_ID=1.0
+VERSION_CODENAME=french-fries
+PRETTY_NAME="감자 OS 1.0 프렌치 프라이"
+ID=gamja

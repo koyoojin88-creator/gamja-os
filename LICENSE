@@ -1,0 +1,15 @@
+감자 OS (Gamja OS)
+© 2026 고유진
+
+파일마다 첫머리의 SPDX-License-Identifier 줄이 그 파일의 라이선스다. 전문은 LICENSES/ 에 있다.
+Each file states its license in an SPDX-License-Identifier header. Full texts are in LICENSES/.
+
+  port/ (port/boot/ 제외)       GPL-2.0-only       커널 드라이버, 장치 트리, 로더, 커널 빌드
+  port/boot/, os/, touch/       GPL-3.0-or-later   시스템, 앱, 부팅 도구, 터치 드라이버
+  os/fonts/                     OFL-1.1            Pretendard, © 2021 길형진
+
+머리에 표시가 없는 파일(문서, 그림, 로고)은 GPL-3.0-or-later 를 따른다.
+Files without a header (documents, images, the logo) are GPL-3.0-or-later.
+
+port/drivers/timer-s5l8920.c, port/drivers/phy-s5l8920-usb.c 와 장치 트리의 "GPL-2.0" 은 GPL-2.0-only 와 같은 뜻이다.
+port/patches/ 의 패치는 리눅스 커널을 고친 것이라 커널과 같은 GPL-2.0-only 다.

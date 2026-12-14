@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * 화면 관리자. 앱을 따로 도는 프로그램으로 띄우고, 앱마다 그림판을 하나 주고, 앞에 있는 앱의 그림을 화면에 낸다.
+ *
+ * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기.
+ * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, shot 경로, quit.
+ * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
+ */
+#include "ui.h"
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_APPS 8
+#define CMD_FIFO "/tmp/wm.cmd"
+
+struct app {
+	char name[20], title[32];
+	pid_t pid;
+	int ev, msg;
+	uint32_t *surf;
+};
+static struct app apps[MAX_APPS], *front;
+static Surf scr = { NULL, SCR_W, SCR_H };
+static int drm = -1, fb_id, screen_off, headless, running = 1;
+static char toast[96];
+static long long toast_until;
+
+/* ---- 화면(DRM) ---- */
+static int io(unsigned long req, void *arg)
+{
+	int r;
+
+	do r = ioctl(drm, req, arg); while (r < 0 && errno == EINTR);
+	return r;
+}
+
+static int display_open(void)
+{
+	uint32_t conn, crtc;
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_modeinfo mode;
+	struct drm_mode_create_dumb d = { .width = SCR_W, .height = SCR_H, .bpp = 32 };
+
+	if (headless) {
+		scr.px = calloc(SCR_W * SCR_H, 4);
+		return 0;
+	}
+	drm = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	if (drm < 0)
+		return -1;
+	res.connector_id_ptr = (uintptr_t)&conn;
+	res.crtc_id_ptr = (uintptr_t)&crtc;
+	res.count_connectors = res.count_crtcs = 1;
+	if (io(DRM_IOCTL_MODE_GETRESOURCES, &res) || !res.count_connectors || !res.count_crtcs)
+		return -2;
+	struct drm_mode_get_connector c = { .connector_id = conn, .modes_ptr = (uintptr_t)&mode, .count_modes = 1 };
+	if (io(DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes)
+		return -3;
+	if (io(DRM_IOCTL_MODE_CREATE_DUMB, &d) || d.pitch != SCR_W * 4)
+		return -4;
+	struct drm_mode_fb_cmd fb = { .width = SCR_W, .height = SCR_H, .pitch = d.pitch, .bpp = 32, .depth = 24, .handle = d.handle };
+	struct drm_mode_map_dumb map = { .handle = d.handle };
+	if (io(DRM_IOCTL_MODE_ADDFB, &fb) || io(DRM_IOCTL_MODE_MAP_DUMB, &map))
+		return -5;
+	fb_id = fb.fb_id;
+	scr.px = mmap(NULL, d.size, PROT_READ | PROT_WRITE, MAP_SHARED, drm, map.offset);
+	if (scr.px == MAP_FAILED)
+		return -6;
+	struct drm_mode_crtc set = { .crtc_id = crtc, .fb_id = fb_id, .set_connectors_ptr = (uintptr_t)&conn,
+				     .count_connectors = 1, .mode = mode, .mode_valid = 1 };
+	return io(DRM_IOCTL_MODE_SETCRTC, &set) ? -7 : 0;
+}
+
+static void present(int y0, int y1)
+{
+	struct drm_clip_rect r = { 0, y0, SCR_W, y1 };
+	struct drm_mode_fb_dirty_cmd cmd = { .fb_id = fb_id, .num_clips = 1, .clips_ptr = (uintptr_t)&r };
+
+	if (drm >= 0)
+		io(DRM_IOCTL_MODE_DIRTYFB, &cmd);
+}
+
+/* ---- 그리기 ---- */
+static int draw_bar(int force)
+{
+	static char last[64];
+	char now[64], usb[24] = "";
+	time_t t = time(NULL);
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	ui_read_file("/sys/class/udc/86100000.usb/state", usb, sizeof(usb));
+	snprintf(now, sizeof(now), "%s|%02d:%02d|%d", front ? front->title : "", tm.tm_hour, tm.tm_min, usb[0] == 'c');
+	if (!force && !strcmp(now, last))
+		return 0;
+	strcpy(last, now);
+	ui_fill(&scr, 0, 0, SCR_W, BAR_H, C_BG);
+	ui_text(&scr, 12, 17, F_S, C_TEXT, front ? front->title : "");
+	char hm[8] = "--:--";
+	if (tm.tm_year > 120)
+		snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
+	ui_text_r(&scr, SCR_W - 12, 17, F_S, C_TEXT, hm);
+	ui_text_r(&scr, SCR_W - 60, 17, F_S, usb[0] == 'c' ? C_ACCENT : C_LINE, "USB");
+	return 1;
+}
+
+static void draw_toast(void)
+{
+	if (!toast[0])
+		return;
+	int w = ui_text_w(F_S, toast) + 32;
+
+	ui_rrect(&scr, (SCR_W - w) / 2, SCR_H - 92, w, 34, 17, 0xF0323A4A);
+	ui_text_c(&scr, SCR_W / 2, SCR_H - 70, F_S, C_TEXT, toast);
+}
+
+static void compose(int y0, int y1)	/* 앱 그림판의 y0~y1 줄 */
+{
+	if (screen_off)
+		return;
+	if (front)
+		memcpy(scr.px + (BAR_H + y0) * SCR_W, front->surf + y0 * SCR_W, (y1 - y0) * SCR_W * 4);
+	if (toast[0]) {
+		draw_toast();
+		y1 = APP_H;
+	}
+	present(BAR_H + y0, BAR_H + y1);
+}
+
+static void redraw(void)
+{
+	if (screen_off) {
+		memset(scr.px, 0, SCR_W * SCR_H * 4);
+	} else {
+		draw_bar(1);
+		compose(0, APP_H);
+	}
+	present(0, SCR_H);
+}
+
+static void show_toast(const char *t)
+{
+	snprintf(toast, sizeof(toast), "%s", t);
+	toast_until = ui_ms() + 3000;
+}
+
+/* 새 앱이 오른쪽에서(홈으로 갈 때는 왼쪽에서) 밀고 들어온다 */
+static void slide(struct app *from, struct app *to, int dir)
+{
+	const int ms = 200;
+	long long t0 = ui_ms();
+
+	for (;;) {
+		int t = ui_ms() - t0;
+
+		if (t >= ms)
+			break;
+		float k = 1 - (float)t / ms;
+		int off = SCR_W * k * k;	/* 새 앱이 아직 못 들어온 폭 */
+
+		for (int y = 0; y < APP_H; y++) {
+			uint32_t *d = scr.px + (BAR_H + y) * SCR_W;
+			uint32_t *a = from->surf + y * SCR_W, *b = to->surf + y * SCR_W;
+
+			if (dir > 0) {
+				memcpy(d, a + SCR_W - off, off * 4);
+				memcpy(d + off, b, (SCR_W - off) * 4);
+			} else {
+				memcpy(d, b + off, (SCR_W - off) * 4);
+				memcpy(d + SCR_W - off, a, off * 4);
+			}
+		}
+		present(BAR_H, SCR_H);
+		if (headless)
+			usleep(10000);
+	}
+}
+
+/* ---- 앱 ---- */
+static void tell(struct app *a, int type, int code)
+{
+	struct ev e = { type, code };
+
+	if (a && a->pid && write(a->ev, &e, sizeof(e)) < 0)
+		fprintf(stderr, "%s 에 알리지 못함: %s\n", a->name, strerror(errno));
+}
+
+static struct app *app_find(const char *name)
+{
+	for (int i = 0; i < MAX_APPS; i++)
+		if (apps[i].pid && !strcmp(apps[i].name, name))
+			return &apps[i];
+	return NULL;
+}
+
+static struct app *app_start(const char *name)
+{
+	struct app *a = NULL;
+	char dir[64], bin[80], path[80];
+	int ev[2], msg[2], surf;
+
+	if (strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(name) || !*name)
+		return NULL;
+	for (int i = 0; i < MAX_APPS && !a; i++)
+		if (!apps[i].pid)
+			a = &apps[i];
+	snprintf(dir, sizeof(dir), "/os/apps/%s", name);
+	snprintf(bin, sizeof(bin), "%s/app", dir);
+	snprintf(path, sizeof(path), "%s/name", dir);
+	if (!a || access(bin, X_OK))
+		return NULL;
+
+	memset(a, 0, sizeof(*a));
+	snprintf(a->name, sizeof(a->name), "%s", name);
+	if (ui_read_file(path, a->title, sizeof(a->title)) <= 0)
+		snprintf(a->title, sizeof(a->title), "%s", name);
+	a->title[strcspn(a->title, "\n")] = 0;
+
+	surf = memfd_create(name, MFD_CLOEXEC);
+	if (surf < 0 || ftruncate(surf, SCR_W * APP_H * 4) || pipe2(ev, O_CLOEXEC) || pipe2(msg, O_CLOEXEC))
+		return NULL;
+	a->surf = mmap(NULL, SCR_W * APP_H * 4, PROT_READ | PROT_WRITE, MAP_SHARED, surf, 0);
+	a->pid = fork();
+	if (a->pid == 0) {
+		/* 3~5 번과 겹치지 않게 먼저 높은 번호로 옮긴 뒤 제자리에 놓는다(dup2 는 CLOEXEC 를 벗긴다) */
+		int s = fcntl(surf, F_DUPFD_CLOEXEC, 20), e = fcntl(ev[0], F_DUPFD_CLOEXEC, 20), m = fcntl(msg[1], F_DUPFD_CLOEXEC, 20);
+
+		signal(SIGPIPE, SIG_DFL);
+		dup2(s, FD_SURF);
+		dup2(e, FD_EV);
+		dup2(m, FD_MSG);
+		execl(bin, name, NULL);
+		_exit(127);
+	}
+	close(surf);
+	close(ev[0]);
+	close(msg[1]);
+	a->ev = ev[1];
+	a->msg = msg[0];
+	fcntl(a->ev, F_SETFL, O_NONBLOCK);
+	fcntl(a->msg, F_SETFL, O_NONBLOCK);
+	return a;
+}
+
+static void app_free(struct app *a)
+{
+	close(a->ev);
+	close(a->msg);
+	munmap(a->surf, SCR_W * APP_H * 4);
+	a->pid = 0;
+}
+
+static void pump(struct app *a)
+{
+	struct msg m;
+	char want[20] = "";
+	int y0 = APP_H, y1 = 0;
+
+	while (read(a->msg, &m, sizeof(m)) == sizeof(m)) {
+		if (m.type == MSG_DAMAGE && m.y0 >= 0 && m.y1 <= APP_H && m.y0 < m.y1) {
+			if (m.y0 < y0) y0 = m.y0;
+			if (m.y1 > y1) y1 = m.y1;
+		} else if (m.type == MSG_LAUNCH) {
+			m.name[sizeof(m.name) - 1] = 0;
+			strcpy(want, m.name);
+		}
+	}
+	if (a == front && y0 < y1)
+		compose(y0, y1);
+	if (want[0] && a == front) {
+		extern void launch(const char *);
+		launch(want);
+	}
+}
+
+static void switch_to(struct app *a, int dir)
+{
+	struct app *old = front;
+
+	if (!a || a == front)
+		return;
+	tell(old, EV_FOCUS, 0);
+	tell(a, EV_FOCUS, 1);
+	/* 첫 그림이 올 때까지 잠깐 기다린다. 느린 앱이면 그냥 넘어간다 */
+	struct pollfd p = { .fd = a->msg, .events = POLLIN };
+	poll(&p, 1, 300);
+	front = a;
+	draw_bar(1);
+	present(0, BAR_H);
+	if (old && old->pid && !screen_off)
+		slide(old, a, dir);
+	redraw();
+}
+
+void launch(const char *name)
+{
+	struct app *a = app_find(name);
+
+	if (!a)
+		a = app_start(name);
+	if (a)
+		switch_to(a, 1);
+	else {
+		show_toast("앱을 열지 못했어요");
+		redraw();
+	}
+}
+
+static void reap(void)
+{
+	int st;
+	pid_t pid;
+
+	while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
+		for (int i = 0; i < MAX_APPS; i++) {
+			struct app *a = &apps[i];
+
+			if (a->pid != pid)
+				continue;
+			fprintf(stderr, "%s 끝남 (코드 %d, 신호 %d)\n", a->name, WEXITSTATUS(st), WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+			if (st) {
+				char t[96];
+
+				snprintf(t, sizeof(t), "%s 앱이 멈췄어요", a->title);
+				show_toast(t);
+			}
+			int was_front = a == front, was_home = !strcmp(a->name, "home");
+			app_free(a);
+			if (was_home)
+				app_start("home");
+			if (was_front) {
+				front = NULL;
+				switch_to(app_find("home"), -1);
+			}
+			redraw();
+		}
+}
+
+/* ---- 입력 ---- */
+static void key(int k)
+{
+	if (screen_off || k == KEY_POWER) {	/* 꺼져 있을 때는 아무 버튼이나 켠다 */
+		screen_off = !screen_off;
+		tell(front, EV_FOCUS, !screen_off);
+		redraw();
+		return;
+	}
+	struct app *home = app_find("home");
+	if (k == KEY_HOME && front != home)
+		switch_to(home, -1);
+	else
+		tell(front, EV_KEY, k);
+}
+
+/* 핀은 Trognon 이 기기에서 눌러 찾은 값(포트.핀). 볼륨은 누르면 0, 홈·전원은 누르면 1 이다(2026-12-13 평소 값 확인) */
+static const struct { int pin, key, pressed; const char *name; } BTN[] = {
+	{ 0x16 * 8 + 0, KEY_PREV, 0, "prev" }, { 0x16 * 8 + 1, KEY_NEXT, 0, "next" },
+	{ 0x16 * 8 + 6, KEY_HOME, 1, "home" }, { 0x16 * 8 + 7, KEY_POWER, 1, "power" },
+};
+static volatile uint32_t *gpio;
+
+static void buttons(void)
+{
+	static int held[4], seen[4];
+
+	for (int i = 0; gpio && i < 4; i++) {
+		int down = (int)(gpio[BTN[i].pin] & 1) == BTN[i].pressed;
+
+		if (down == seen[i] && down != held[i]) {	/* 두 번 연속 같아야 인정한다 */
+			held[i] = down;
+			if (down) {
+				fprintf(stderr, "버튼 %s\n", BTN[i].name);
+				key(BTN[i].key);
+			}
+		}
+		seen[i] = down;
+	}
+}
+
+static void shot(const char *path)
+{
+	FILE *f = fopen(path, "wb");
+
+	if (!f)
+		return;
+	fprintf(f, "P6\n%d %d\n255\n", SCR_W, SCR_H);
+	for (int i = 0; i < SCR_W * SCR_H; i++) {
+		uint8_t c[3] = { scr.px[i] >> 16, scr.px[i] >> 8, scr.px[i] };
+
+		fwrite(c, 3, 1, f);
+	}
+	fclose(f);
+}
+
+static void command(char *s)
+{
+	if (!strncmp(s, "key ", 4)) {
+		for (int i = 0; i < 4; i++)
+			if (!strcmp(s + 4, BTN[i].name))
+				key(BTN[i].key);
+	} else if (!strncmp(s, "launch ", 7)) {
+		launch(s + 7);
+	} else if (!strncmp(s, "shot ", 5)) {
+		shot(s + 5);
+	} else if (!strcmp(s, "quit")) {
+		running = 0;
+	}
+}
+
+/* 시작 화면. 홈 앱이 뜨는 동안 로고와 이름을 보인다 */
+static void splash(void)
+{
+	static uint32_t pic[SCR_W * SCR_H], logo[LOGO * LOGO];
+	const int y0 = 98, y1 = 372, in = 350, hold = 1300;
+	Surf s = { pic, SCR_W, SCR_H };
+	struct utsname u;
+	char b[96];
+	FILE *f = fopen("/os/logo", "rb");
+
+	ui_fill(&s, 0, 0, SCR_W, SCR_H, C_BG);
+	if (f) {
+		if (fread(logo, 4, LOGO * LOGO, f) == LOGO * LOGO)
+			ui_image(&s, (SCR_W - LOGO) / 2, y0, logo, LOGO, LOGO);
+		fclose(f);
+	}
+	ui_text_c(&s, SCR_W / 2, y0 + LOGO + 42, F_L, C_TEXT, OS_NAME);
+	ui_text_c(&s, SCR_W / 2, y0 + LOGO + 70, F_M, C_POTATO, OS_NAME_EN " " OS_VER);
+	uname(&u);
+	snprintf(b, sizeof(b), "iPhone 3GS · Linux %s", u.release);
+	ui_text_c(&s, SCR_W / 2, y0 + LOGO + 94, F_S, C_DIM, b);
+
+	ui_fill(&scr, 0, 0, SCR_W, SCR_H, C_BG);
+	present(0, SCR_H);
+	for (long long t0 = ui_ms(), t = 0; t < in; ) {
+		t = ui_ms() - t0;
+		uint32_t k = t < in ? t * 256 / in : 256;
+
+		for (int i = y0 * SCR_W; i < y1 * SCR_W; i++) {	/* 바탕색에서 그림으로 서서히 */
+			uint32_t rb = (C_BG & 0xFF00FF) * (256 - k) + (pic[i] & 0xFF00FF) * k;
+			uint32_t g = (C_BG & 0xFF00) * (256 - k) + (pic[i] & 0xFF00) * k;
+
+			scr.px[i] = 0xFF000000 | (rb >> 8 & 0xFF00FF) | (g >> 8 & 0xFF00);
+		}
+		present(y0, y1);
+		if (headless)
+			usleep(10000);
+	}
+	if (getenv("WM_SPLASH_SHOT"))
+		shot(getenv("WM_SPLASH_SHOT"));
+	usleep((hold - in) * 1000);
+}
+
+static void on_chld(int sig) { (void)sig; }
+
+int main(void)
+{
+	int cmd, r;
+
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	headless = getenv("WM_HEADLESS") != NULL;
+	setenv("TZ", "KST-9", 0);
+	signal(SIGPIPE, SIG_IGN);
+	struct sigaction sa = { .sa_handler = on_chld };	/* poll 을 깨우려고 SA_RESTART 를 주지 않는다 */
+	sigaction(SIGCHLD, &sa, NULL);
+
+	if (ui_font_load("/os/font.bin")) {
+		fprintf(stderr, "/os/font.bin 을 읽지 못함\n");
+		return 1;
+	}
+	if ((r = display_open())) {
+		fprintf(stderr, "화면을 열지 못함 (%d, %s)\n", r, strerror(errno));
+		return 1;
+	}
+	if (!headless) {
+		int mem = open("/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC);
+		void *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, mem, 0x83000000);
+
+		gpio = p == MAP_FAILED ? NULL : p;
+		if (!gpio)
+			fprintf(stderr, "버튼을 읽지 못함: %s\n", strerror(errno));
+	}
+	unlink(CMD_FIFO);
+	mkfifo(CMD_FIFO, 0600);
+	cmd = open(CMD_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);	/* RDWR 이면 쓰는 쪽이 닫아도 끝으로 읽히지 않는다 */
+
+	struct app *home = app_start("home");
+	splash();
+	switch_to(home, 1);
+	if (!front) {
+		fprintf(stderr, "홈 앱을 띄우지 못함\n");
+		return 1;
+	}
+	long long bar_at = 0;
+	while (running) {
+		struct pollfd p[MAX_APPS + 1] = { { .fd = cmd, .events = POLLIN } };
+
+		for (int i = 0; i < MAX_APPS; i++)
+			p[i + 1] = (struct pollfd){ .fd = apps[i].pid ? apps[i].msg : -1, .events = POLLIN };
+		poll(p, MAX_APPS + 1, 20);	/* 20ms 마다 버튼을 본다 */
+		reap();
+		buttons();
+		if (p[0].revents & POLLIN) {
+			char buf[256], *save, *l;
+			int n = read(cmd, buf, sizeof(buf) - 1);
+
+			buf[n > 0 ? n : 0] = 0;
+			for (l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
+				command(l);
+		}
+		for (int i = 0; i < MAX_APPS; i++)
+			if (apps[i].pid)
+				pump(&apps[i]);
+		if (toast[0] && ui_ms() > toast_until) {
+			toast[0] = 0;
+			redraw();
+		}
+		if (!screen_off && ui_ms() >= bar_at) {
+			bar_at = ui_ms() + 500;
+			if (draw_bar(0))
+				present(0, BAR_H);
+		}
+	}
+	for (int i = 0; i < MAX_APPS; i++)
+		if (apps[i].pid)
+			kill(apps[i].pid, SIGTERM);
+	return 0;
+}

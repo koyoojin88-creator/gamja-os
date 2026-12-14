@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 가상머신에서 화면 없이 화면 관리자와 앱을 돌려 그림을 떠 본다. 인자: 결과 폴더(build.sh 와 같은 곳)
+set -uo pipefail
+H="$(cd "$(dirname "$0")/.." && pwd)"; O="$1/test"; S="$O/shots"; mkdir -p "$S"
+export TZ=KST-9
+sudo mkdir -p /os && sudo mount --bind "$O/os" /os
+mkdir -p "$O/os/apps/crash"; printf '고장 시험\n' > "$O/os/apps/crash/name"
+gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash.c" "$H/ui.c" -lm
+WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
+c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
+sleep 2.5
+c "shot $S/1-home.ppm"; c "key next"; c "shot $S/2-home-next.ppm"
+c "launch clock"; c "shot $S/3-clock.ppm"; c "key next"; c "shot $S/4-clock-analog.ppm"
+c "key home"; c "launch status" 4; c "shot $S/5-status.ppm"
+c "launch crash" 1.2; c "shot $S/6-after-crash.ppm"
+c "key power"; c "shot $S/7-off.ppm"; c "key home"; c "shot $S/8-on.ppm"
+c "launch nothere"; c "shot $S/9-missing.ppm"
+# 전광판: feed.py --print 로 뽑아 둔 글이 있으면 카드를 하나씩 넘기며 뜬다
+if [ -f "$O/board.txt" ]; then
+	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
+	for i in $(seq -w 1 "$(grep -c ^CARD "$O/board.txt")"); do c "shot $S/b$i.ppm" 0.3; c "key next" 0.8; done
+fi
+kill -0 $W && echo "화면 관리자 살아 있음"; ps -o rss=,args= --ppid $W
+c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
+sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"

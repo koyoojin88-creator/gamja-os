@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Apple iPhone 3GS (iPhone2,1, n88ap), S5L8920 SoC.
+ *
+ * 최소 장치 트리. CPU·메모리·인터럽트 컨트롤러 셋·타이머·화면 메모리·USB(장치 쪽)만 적는다.
+ * 주소 출처: openiBoot plat-s5l8920, Trognon docs/spec/soc-s5l8920.md (기기에서 읽은 값은 Trognon 이 DEVICE 로 표시).
+ * 화면은 패치된 iBSS 가 이미 켜 둔 것을 그대로 쓴다(패널 초기화는 하지 않는다).
+ */
+/dts-v1/;
+
+/ {
+	model = "Apple iPhone 3GS";
+	compatible = "apple,iphone2,1", "apple,s5l8920";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&vic0>;
+
+	chosen {
+		/* 320x480 세로 화면에 글자 콘솔. 화면 메모리 드라이버가 뜨기 전 기록은 볼 길이 없다. */
+		bootargs = "console=tty0 loglevel=7 rdinit=/init g_serial.iProduct=iPhone3GS-Linux";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a8";	/* MIDR 0x412FC081, Cortex-A8 r2p1 (Trognon DEVICE) */
+			reg = <0>;
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x10000000>;	/* 256MB */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* iBSS 가 켜 둔 화면 메모리. 그 뒤 끝까지(3MB)를 통째로 비켜 둔다. */
+		framebuffer_mem: framebuffer@4fd00000 {
+			reg = <0x4fd00000 0x300000>;
+			no-map;
+		};
+	};
+
+	framebuffer@4fd00000 {
+		compatible = "simple-framebuffer";
+		reg = <0x4fd00000 0x96000>;	/* 320*480*4 */
+		width = <320>;
+		height = <480>;
+		stride = <1280>;
+		format = "x8r8g8b8";	/* 0x00RRGGBB (Trognon DEVICE) */
+		memory-region = <&framebuffer_mem>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* PL192 와 같은 레지스터 배치(VICPERIPHID 가 있다). 서로 잇지 않고 셋 다 CPU IRQ 로 간다. */
+		vic0: interrupt-controller@bf200000 {
+			compatible = "arm,pl192-vic";
+			reg = <0xbf200000 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		vic1: interrupt-controller@bf210000 {
+			compatible = "arm,pl192-vic";
+			reg = <0xbf210000 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		vic2: interrupt-controller@bf220000 {
+			compatible = "arm,pl192-vic";
+			reg = <0xbf220000 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		/* 64비트 틱 카운터(+0x200/+0x204, 24MHz)와 한 번짜리 이벤트 타이머(+0x208 남은 틱, +0x220 시작·멈춤, VIC0 6번). */
+		timer@bf100000 {
+			compatible = "apple,s5l8920-timer";
+			reg = <0xbf100000 0x1000>;
+			interrupts = <6>;
+			clock-frequency = <24000000>;
+		};
+
+		/* 주소·인터럽트·게이트 번호(8)는 openiBoot. iBSS 가 VIC0 14번을 켜 둔 것은 Trognon 이 기기에서 읽었다. */
+		usbphy: usb-phy@86000000 {
+			compatible = "apple,s5l8920-usb-phy";
+			reg = <0x86000000 0x100>,
+			      <0xbf100098 0x4>;	/* 클럭 게이트 0xbf100078 + 8*4 */
+			#phy-cells = <0>;
+		};
+
+		usb@86100000 {
+			compatible = "apple,s5l8920-otg", "snps,dwc2";
+			reg = <0x86100000 0x10000>;
+			interrupts = <14>;
+			phys = <&usbphy>;
+			phy-names = "usb2-phy";
+			dr_mode = "peripheral";
+			/* 32비트 낱말 단위. 앞 둘은 openiBoot 가 쓰는 값(0x11b, 0x100). */
+			g-rx-fifo-size = <283>;
+			g-np-tx-fifo-size = <256>;
+			g-tx-fifo-size = <256 32 32>;
+		};
+	};
+};

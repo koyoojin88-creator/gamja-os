@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 화면 관리자를 띄운다. 죽으면 다시 띄우고, quit 으로 끝나면(코드 0) 그만둔다.
+while ! /os/wm 2>>/tmp/wm.log; do sleep 1; done

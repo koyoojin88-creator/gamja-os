@@ -1,0 +1,99 @@
+# Gamja OS
+
+A small operating system for the iPhone 3GS (2009). It ports the Linux kernel to the phone's S5L8920 chip and adds
+a screen manager and apps written from scratch. *Gamja* (감자) is Korean for potato. The first version is
+**Gamja OS 1.0 French Fries**; every version is named after a potato dish.
+
+[한국어](README.md)
+
+![Screens captured in a virtual machine: splash, clock, device status, two desk-board cards](docs/img/screens.png)
+
+These screens were captured in a virtual machine. The values on the desk board are made up.
+
+## What works
+
+As of 2026-12-14. This is an early hobby project and does not replace a daily phone.
+
+| Feature | State |
+|---|---|
+| Linux 7.3.8 boot, timer, display | works |
+| Home and volume buttons | works |
+| Power button turning the screen off and on | written, not checked on the phone |
+| USB to a computer (serial shell, file push) | works |
+| Home screen, clock, device status, desk board | works |
+| **Touch** | **not yet.** The chip answers; the firmware upload code has not been tried on the device |
+| Wi-Fi, sound, camera, calls, battery-backed clock | no |
+| Charging while Linux runs | not checked |
+
+Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
+needs a computer and a cable.
+
+The last build run on a phone is the one from 2026-12-13. The current tree, with a new font and unused USB code removed,
+has been built and checked only in a virtual machine.
+
+<img src="docs/img/first-boot.jpg" width="260" alt="Linux boot text and the penguin on an iPhone 3GS">
+
+The 3GS screen at the second boot, 2026-12-13. Reflections and smudges were edited out.
+
+## How it fits together
+
+```
+apps (home, clock, status, board)  separate processes; draw into a surface, report the changed lines
+screen manager (os/wm.c)           starts apps, routes buttons, shows the front app
+Linux 7.3.8 + 3GS support (port/)  timer and USB PHY drivers, dwc2 settings, device tree
+loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to the kernel
+patched iBSS                       booted in RAM by Trognon and ipwndfu
+```
+
+Hardware notes are in [docs/hardware.md](docs/hardware.md) (Korean). Code comments are in Korean too.
+
+## Build
+
+Assets need Python with Pillow. Everything else builds on Linux; an Ubuntu 26.04 arm64 VM was used.
+
+```sh
+sudo apt install build-essential gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+  bc bison flex libssl-dev libelf-dev cpio python3 device-tree-compiler xz-utils git rsync kmod
+```
+
+Unpack [Linux 7.3.8](https://kernel.org) and [busybox 1.38.0](https://busybox.net) into `~/src`
+(or set `KERNEL` and `BUSYBOX`). Run `git init && git add -A && git commit -m base` once in the kernel tree.
+
+```sh
+python3 os/mkassets.py out/os/assets   # glyphs, icons, logo
+bash os/build.sh "$PWD/out/os"         # screen manager and apps
+bash os/test/run.sh "$PWD/out/os"      # optional headless run, needs sudo; see out/os/test/shots/
+bash port/build.sh                     # kernel, device tree, loader -> out/3gs-linux.bin
+```
+
+## Run on a 3GS
+
+⚠️ Only on your own phone, and one you can afford to lose. No warranty.
+
+1. Put [Trognon](https://github.com/SebE585/trognon) in `ref/trognon` and [ipwndfu](https://github.com/axi0mX/ipwndfu),
+   patched as Trognon describes, in `tools/ipwndfu`. Other places: set `TROGNON`, `IPWNDFU`, `TROGNON_LIBUSB_PATH`.
+2. The iBSS that ipwndfu asks for belongs to Apple and is not here. Extract it from an iOS 4.3.5 restore file as ipwndfu explains.
+3. Put the phone in DFU and run `port/boot/boot.sh`. The exploit does not always work the first time; start again from DFU.
+4. Choose with the volume buttons, open with the home button.
+
+`port/boot/sh3gs.py` (macOS) sends shell commands over USB, and `os/deploy.sh` replaces the screen manager and apps in
+about ten seconds without a reboot.
+
+## Credits
+
+- [Trognon](https://github.com/SebE585/trognon): the way to a patched iBSS on the 3GS, button pins, register values read on a device
+- [openiBoot](https://github.com/iDroid-Project/openiBoot): S5L8920 addresses and registers, the iPhone 3G touch protocol
+- [ipwndfu](https://github.com/axi0mX/ipwndfu): limera1n
+- [Pretendard](https://github.com/orioncactus/pretendard): the screen font
+- Linux and busybox
+
+Code and documents were written together with Claude (Anthropic).
+
+## License
+
+GPL-2.0-only for the kernel side, GPL-3.0-or-later for the system and apps, OFL-1.1 for the font. See [LICENSE](LICENSE).
+
+Not affiliated with Apple Inc. "iPhone" is a trademark of Apple Inc., used only to name the compatible device.
+This repository contains no Apple firmware, fonts or software.
+
+© 2026 고유진

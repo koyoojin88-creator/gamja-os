@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# 3GS 리눅스의 첫 프로그램. 우리 시스템(/os)을 띄우고, USB 가 맥에 붙으면 시리얼(ttyGS0)에 셸을 연다.
+# USB 가 안 붙을 때 방법을 차례로 시험하던 판은 usb-diag.sh 에 있다(2026-12-13 첫 방법으로 성공).
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=linux TZ=KST-9
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t tmpfs tmpfs /tmp
+hostname iphone3gs
+dmesg -n 4
+
+setsid /os/run </dev/null >/dev/null 2>&1 &
+
+echo "  Linux $(uname -r) is up. If you can read this, the screen manager did not start."
+
+# 셸은 처음 연결된 뒤에 연다(연결 전에 열어 두면 dwc2 를 떼었다 붙이는 시험을 할 수 없다)
+while [ "$(cat /sys/class/udc/*/state 2>/dev/null)" != configured ]; do sleep 1; done
+while true; do
+	getty -n -l /bin/sh -L 115200 ttyGS0 vt100 2>/dev/null
+	sleep 1
+done

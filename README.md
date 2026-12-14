@@ -1,0 +1,123 @@
+# 감자 OS
+
+아이폰 3GS(2009)에서 도는 작은 운영체제다. 리눅스 커널을 3GS 의 칩에 맞춰 옮기고, 그 위의 화면 관리자와 앱을 새로 썼다.
+첫 판 이름은 **감자 OS 1.0 프렌치 프라이**다. 판마다 감자 요리 이름을 붙인다.
+
+[English](README.en.md)
+
+![가상머신에서 뜬 화면. 시작 화면, 시계, 기기 상태, 전광판 둘](docs/img/screens.png)
+
+위 그림은 가상머신에서 떴다. 전광판에 나온 값은 지어낸 것이다.
+
+## 지금 되는 것과 안 되는 것
+
+2026-12-14 기준이다. 개인이 취미로 만드는 초기 단계의 프로젝트이고, 평소 쓰는 폰을 대신하지 못한다.
+
+| 기능 | 상태 |
+|---|---|
+| 리눅스 7.3.8 부팅, 타이머, 화면 | 된다 |
+| 홈 버튼과 볼륨 버튼 조작 | 된다 |
+| 전원 버튼으로 화면 끄고 켜기 | 넣었지만 폰에서 확인하지 않았다 |
+| USB 로 컴퓨터와 연결(시리얼 셸, 파일 보내기) | 된다 |
+| 홈 화면, 시계, 기기 상태, 전광판 앱 | 된다 |
+| **터치** | **아직 안 된다.** 칩이 대답하는 데까지 확인했고, 펌웨어를 넣는 코드는 기기에서 시험하지 않았다 |
+| 와이파이, 소리, 카메라, 통화, 배터리 시계 | 안 된다 |
+| 리눅스가 켜진 동안의 충전 | 확인하지 않았다 |
+
+폰의 저장장치에는 아무것도 쓰지 않는다. 메모리에만 올라가므로 전원을 껐다 켜면 원래 iOS 로 돌아가고, 켤 때마다 컴퓨터와 케이블이 필요하다.
+
+폰에서 돌려 본 것은 2026-12-13 판까지다. 글꼴을 바꾸고 쓰지 않는 USB 코드를 뺀 지금 판은 가상머신에서 화면을 확인하고 부팅 파일을 빌드하는 데까지 했다.
+
+<img src="docs/img/first-boot.jpg" width="260" alt="아이폰 3GS 화면에 뜬 리눅스 부팅 글자와 펭귄">
+
+2026-12-13 두 번째 부팅 때 3GS 화면을 찍은 사진이다. 반사와 얼룩은 지웠다.
+
+## 구조
+
+```
+앱(home, clock, status, board)     앱마다 따로 도는 프로그램. 그림판에 그리고 바뀐 줄을 알린다
+화면 관리자(os/wm.c)               앱을 띄우고, 버튼을 나눠 주고, 앞에 있는 앱을 화면에 낸다
+리눅스 7.3.8 + 3GS 지원(port/)     타이머와 USB PHY 드라이버, dwc2 설정, 장치 트리
+로더(port/loader/shim.S)           캐시를 비우고 MMU 를 끈 뒤 커널로 넘긴다
+패치된 iBSS                        Trognon 과 ipwndfu 가 메모리에서 띄운다
+```
+
+- 앱이 죽어도 화면 관리자는 살아남는다. "앱이 멈췄어요"를 띄우고 홈으로 돌아간다.
+- 커널에 네트워크 소켓이 없어서 화면 관리자가 앱에 메모리 그림판과 파이프 둘을 파일 번호로 물려준다.
+- 앱 넷과 화면 관리자를 합쳐 메모리를 약 9MB 쓰고, 쉴 때 CPU 는 0% 였다(2026-12-13 3GS 에서 잰 값).
+
+하드웨어에서 알아낸 것은 [docs/hardware.md](docs/hardware.md)에 있다.
+
+## 빌드
+
+화면 자산은 파이썬 Pillow 로, 나머지는 리눅스에서 짓는다. 맥에서는 우분투 26.04 arm64 가상머신(Lima)을 썼다.
+
+```sh
+sudo apt install build-essential gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+  bc bison flex libssl-dev libelf-dev cpio python3 device-tree-compiler xz-utils git rsync kmod
+```
+
+1. [리눅스 7.3.8](https://kernel.org)과 [busybox 1.38.0](https://busybox.net) 소스를 `~/src` 에 푼다. 커널 소스 폴더에서는 `git init && git add -A && git commit -m base` 를 한 번 한다. 바뀐 것을 패치로 남기는 데 쓴다.
+2. 차례로 짓는다.
+
+```sh
+python3 os/mkassets.py out/os/assets   # 글자 그림, 아이콘, 로고
+bash os/build.sh "$PWD/out/os"         # 화면 관리자와 앱
+bash os/test/run.sh "$PWD/out/os"      # 폰 없이 화면을 떠 본다(선택, sudo 필요). 결과는 out/os/test/shots/
+bash port/build.sh                     # 커널, 장치 트리, 로더 → out/3gs-linux.bin
+```
+
+## 3GS 에서 켜기
+
+⚠️ 자기 폰에서만, 잃어도 되는 폰으로 한다. 결과를 보증하지 않는다.
+
+1. [Trognon](https://github.com/SebE585/trognon)을 `ref/trognon` 에, 그 안내대로 패치한 [ipwndfu](https://github.com/axi0mX/ipwndfu)를 `tools/ipwndfu` 에 둔다. 다른 자리면 `TROGNON`, `IPWNDFU`, `TROGNON_LIBUSB_PATH` 로 알려 준다.
+2. ipwndfu 가 요구하는 iBSS 파일은 애플 것이라 이 저장소에 없다. ipwndfu 의 안내대로 iOS 4.3.5 복원 파일에서 직접 꺼낸다.
+3. 폰을 DFU 로 두고 `port/boot/boot.sh` 를 돌린다. 익스플로잇은 한 번에 안 될 때가 있으니, 실패하면 DFU 부터 다시 한다.
+4. 홈 화면이 뜨면 볼륨 버튼으로 고르고 홈 버튼으로 연다.
+
+맥에서는 USB 로 명령을 보낼 수 있다. 화면 관리자와 앱을 고치면 커널을 다시 올리지 않고 `os/deploy.sh` 로 10초쯤에 바꿔 넣는다.
+
+```sh
+python3 -I port/boot/sh3gs.py 'uname -a'
+sh os/apps/board/board-demo.sh > out/board.txt && python3 -I port/boot/sh3gs.py --push out/board.txt /tmp/board.txt
+```
+
+## 앱 만들기
+
+`os/apps/<이름>/` 에 `app.c` 와 화면에 나올 이름을 적은 `name` 을 둔다. `os/build.sh` 가 폴더를 찾아 짓는다.
+
+```c
+#include "../../ui.h"
+
+static int n;
+static void key(int k) { if (k == KEY_NEXT) n++; }
+static void draw(Surf *s)
+{
+	ui_fill(s, 0, 0, s->w, s->h, C_BG);
+	for (int i = 0; i < n; i++)
+		ui_rrect(s, 24 + i % 5 * 56, 40 + i / 5 * 56, 48, 48, 12, C_POTATO);
+	ui_text_c(s, s->w / 2, 420, F_M, C_TEXT, "볼륨 버튼으로 감자를 심어요");
+}
+int main(void) { return app_run(&(App){ .interval = 1000, .draw = draw, .key = key }); }
+```
+
+그리기 함수는 [os/ui.h](os/ui.h)에 있다. 아이콘은 `os/mkassets.py` 에서 그린다. 없으면 빈 칸으로 나온다.
+
+## 빚진 곳
+
+- [Trognon](https://github.com/SebE585/trognon): 3GS 에서 패치된 iBSS 를 띄우는 길, 버튼 핀, 기기에서 읽은 레지스터 값
+- [openiBoot](https://github.com/iDroid-Project/openiBoot): S5L8920 의 주소와 레지스터, 아이폰 3G 터치 칩과 대화하는 절차
+- [ipwndfu](https://github.com/axi0mX/ipwndfu): limera1n
+- [Pretendard](https://github.com/orioncactus/pretendard): 화면 글꼴
+- 리눅스, busybox
+
+코드와 문서는 Claude(Anthropic)와 함께 썼다.
+
+## 라이선스
+
+커널 쪽은 GPL-2.0-only, 시스템과 앱은 GPL-3.0-or-later, 글꼴은 OFL-1.1 이다. 자세한 것은 [LICENSE](LICENSE)에 있다.
+
+애플과 관계없는 개인 프로젝트다. iPhone 은 Apple Inc. 의 상표이고, 여기서는 되는 기기를 가리키는 데만 쓴다. 애플의 펌웨어, 글꼴, 소프트웨어는 이 저장소에 없다.
+
+© 2026 고유진

@@ -11,7 +11,8 @@ IPROXY="${IPROXY:-$(command -v iproxy || echo "$R/../kit/bin/macos/iproxy")}"
 die() { echo "$*" >&2; exit 1; }
 [ -x "$IPROXY" ] || die "iproxy 가 없다. libusbmuxd 를 깔거나 IPROXY 로 자리를 알려 준다"
 W="$(mktemp -d /tmp/gamja.XXXXXX)"; P=; M="$W/s"
-S="ssh -p 2222 -o ControlPath=$M -o ConnectTimeout=8 -o UserKnownHostsFile=$HOME/.ssh/known_hosts_iphone3gs -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1"
+PORT=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')   # 비어 있는 포트
+S="ssh -p $PORT -o HostKeyAlias=iphone3gs -o StrictHostKeyChecking=accept-new -o ControlPath=$M -o ConnectTimeout=8 -o UserKnownHostsFile=$HOME/.ssh/known_hosts_iphone3gs -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1"
 trap '$S -O exit root@127.0.0.1 2>/dev/null; [ -n "$P" ] && kill $P 2>/dev/null; rm -rf "$W"' EXIT
 trap 'exit 1' INT TERM
 mkdir -p "$O"
@@ -24,8 +25,8 @@ until ioreg -p IOUSB -l -w0 | grep -qE '"idProduct" = 4756$'; do
   [ "$(date +%s)" -lt "$end" ] || die "30분 안에 iOS 로 켜지지 않았다"
   sleep 2
 done
-"$IPROXY" 2222:22 >/dev/null 2>&1 & P=$!
-sleep 1; kill -0 $P 2>/dev/null || die "iproxy 가 바로 끝났다. 2222 포트를 다른 것이 쓰는지 본다"
+"$IPROXY" "$PORT:22" >/dev/null 2>&1 & P=$!
+sleep 1; kill -0 $P 2>/dev/null || die "iproxy 가 바로 끝났다"
 if [ -f "$KEY" ]; then A="-i $KEY -o BatchMode=yes"; tries=60; else A=; tries=3; fi
 n=0
 until $S $A -o ControlMaster=yes -o ControlPersist=300 root@127.0.0.1 true 2>"$W/err"; do   # 켜진 직후에는 sshd 가 늦게 뜬다

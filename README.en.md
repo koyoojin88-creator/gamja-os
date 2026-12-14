@@ -18,18 +18,18 @@ As of 2026-12-14. This is an early hobby project and does not replace a daily ph
 |---|---|
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
-| Power button turning the screen off and on | the phone sees the button; whether the screen goes dark was not checked |
+| Power button turning the screen off and on | works |
 | USB to a computer (serial shell, file push) | works |
 | Home screen, clock, device status, desk board, drawing pad | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Wi-Fi, sound, camera, calls, battery-backed clock | no |
-| Charging while Linux runs | not checked |
+| Charging while Linux runs | unknown. iOS still read 100% after 29 minutes of Linux that started at 100% |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
 needs a computer and a cable.
 
-Run on a 3GS on 2026-12-14, with the apps used by touch. Touch was pushed over USB to a running phone;
-a boot image that includes it has not been booted yet.
+Run on a 3GS on 2026-12-14, with the apps used by touch. A boot image that includes the touch firmware also boots;
+touch was ready 1.7 seconds after the kernel started.
 
 <img src="docs/img/first-boot.jpg" width="260" alt="Linux boot text and the penguin on an iPhone 3GS">
 
@@ -78,8 +78,7 @@ iproxy ([libusbmuxd](https://github.com/libimobiledevice/libusbmuxd)).
 sh touch/fetch_ios.sh                  # with the phone running iOS on USB -> dl/ios-mt/
 ```
 
-The extraction step was checked against files taken from a real phone; the whole script has not been run end to end
-against a phone yet (2026-12-14).
+Tried on one 3GS running iOS 6.1.6 (2026-12-14).
 
 Then run `os/build.sh` and `port/build.sh` again. A boot image built this way contains Apple firmware: do not share it.
 

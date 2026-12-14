@@ -94,7 +94,8 @@ Then run `os/build.sh` and `port/build.sh` again. A boot image built this way co
 4. Tap an icon to open it. Without touch firmware, choose with the volume buttons and open with the home button.
 
 `port/boot/sh3gs.py` (macOS) sends shell commands over USB, and `os/deploy.sh` replaces the screen manager and apps in
-about ten seconds without a reboot.
+about ten seconds without a reboot. After building a new kernel, `os/kexec.sh` switches to it over USB in about 15 seconds,
+without going through DFU again. It still runs from RAM only.
 
 ## Credits
 

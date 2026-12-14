@@ -11,6 +11,7 @@ for t in arm test; do
 	D="$O/$t/os"; mkdir -p "$D"
 	$CC $F -pthread -o "$D/wm" "$H/wm.c" "$H/touch.c" "$H/ui.c" -lm
 	$CC $F -o "$D/power" "$H/power.c" "$H/battery.c" "$H/touch.c"
+	$CC $F -o "$D/kexec" "$H/kexec.c"
 	for a in "$H"/apps/*/; do
 		n=$(basename "$a"); mkdir -p "$D/apps/$n"
 		$CC $F -o "$D/apps/$n/app" "$a/app.c" "$H/battery.c" "$H/touch.c" "$H/ui.c" -lm -ffunction-sections -Wl,--gc-sections

@@ -20,15 +20,16 @@ As of 2026-12-14. This is an early hobby project and does not replace a daily ph
 | Home and volume buttons | works |
 | Power button turning the screen off and on | the phone sees the button; whether the screen goes dark was not checked |
 | USB to a computer (serial shell, file push) | works |
-| Home screen, clock, device status, desk board, drawing pad | works; the drawing pad was checked only in a virtual machine |
-| Touch | finger positions were read on a 3GS; using the apps by touch was checked only in a virtual machine. Needs touch firmware taken from your own phone |
+| Home screen, clock, device status, desk board, drawing pad | works |
+| Touch | works, one finger only. Needs touch firmware taken from your own phone |
 | Wi-Fi, sound, camera, calls, battery-backed clock | no |
 | Charging while Linux runs | not checked |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
 needs a computer and a cable.
 
-The build before touch was added ran on a 3GS on 2026-12-14.
+Run on a 3GS on 2026-12-14, with the apps used by touch. Touch was pushed over USB to a running phone;
+a boot image that includes it has not been booted yet.
 
 <img src="docs/img/first-boot.jpg" width="260" alt="Linux boot text and the penguin on an iPhone 3GS">
 

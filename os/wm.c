@@ -8,6 +8,7 @@
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
 #include "ui.h"
+#include "cpu.h"
 #include "lcd.h"
 #include "touch.h"
 #include <drm/drm.h>
@@ -46,6 +47,7 @@ static long long toast_until;
 static volatile uint32_t *gpio;
 static int chips;	/* 전원 칩과 터치 칩에 말을 걸 수 있다 */
 static int panel;	/* 화면 회로를 끄고 켤 수 있다 */
+static int speed;	/* CPU 속도를 바꿀 수 있다 */
 
 /* ---- 화면(DRM) ---- */
 static int io(unsigned long req, void *arg)
@@ -361,12 +363,16 @@ static void reap(void)
 }
 
 /* ---- 입력 ---- */
-static void light(int on)			/* 끌 때는 불부터, 켤 때는 회로부터 */
+static void light(int on)			/* 끌 때는 불, 회로, CPU 속도 순이고 켤 때는 거꾸로다 */
 {
+	if (speed && on && cpu_slow(0))
+		fprintf(stderr, "CPU 속도를 되돌리지 못함\n");
 	if (!on && chips && touch_light(0))
 		fprintf(stderr, "화면 불을 끄지 못함\n");
 	if (panel && !on && lcd_off())
 		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
+	else if (speed && panel && !on && cpu_slow(1))	/* 화면이 도는 동안에는 낮추지 않는다 */
+		fprintf(stderr, "CPU 속도를 낮추지 못함\n");
 	for (int i = 0; panel && on && i < 3 && lcd_on(); i++)
 		fprintf(stderr, "화면 회로를 켜지 못함: %s\n", lcd_why);
 	if (on && chips && touch_light(1))
@@ -618,6 +624,7 @@ int main(void)
 		if (!(chips = !touch_map()))
 			fprintf(stderr, "전원 칩과 터치 칩의 자리를 열지 못함\n");
 		panel = !lcd_open();
+		speed = !cpu_open();
 		light(1);			/* 화면을 끈 채 다시 떴을 수도 있다 */
 		if (chips && !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
 			pthread_create(&t, NULL, touch_thread, &tp[1]);

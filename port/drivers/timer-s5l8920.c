@@ -56,7 +56,10 @@ static struct clocksource s5l_cs = {
 
 static int s5l_set_next_event(unsigned long delta, struct clock_event_device *evt)
 {
-	writel_relaxed(delta, s5l_base + EV_COUNT);
+	/* 먼저 멈춘다. 돌고 있는 타이머에 새 값을 쓰면, 시작을 쓰기 전에 0 이 된 알람의 인터럽트가 사라져
+	 * 타이머가 영영 멈춘다(2026-12-15 클럭을 절반으로 낮춘 기기에서 15초에 한 번꼴로 봤다). */
+	writel(EV_STOP, s5l_base + EV_CTRL);
+	writel(delta, s5l_base + EV_COUNT);
 	writel(EV_START, s5l_base + EV_CTRL);
 	return 0;
 }

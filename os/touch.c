@@ -10,7 +10,7 @@
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
  *
- * 전원 칩은 터치 전원·클럭(0x11, 0x50)과 화면 불(0x26)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
+ * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
  * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
  */
 #include "touch.h"
@@ -35,6 +35,9 @@ int t_verbose, t_mode = 0, t_fast = 6, t_slow = 24;	/* 4MHz, 1MHz. 기기에서�
 #define CS  PIN(13, 0)
 #define RST PIN(14, 1)
 #define ATN PIN(16, 4)
+#define BB_RST PIN(14, 7)	/* 통신 칩: 1 이면 리셋에 묶임 */
+#define BB_KEY PIN(14, 5)	/* 통신 칩의 켜기 단추. 쉴 때 0 */
+#define BB_UP  PIN(15, 0)	/* iBSS 가 켜 둔 동안 1, 끄면 0 */
 
 static long long us(void)
 {
@@ -123,6 +126,23 @@ int touch_light(int on)
 	if (v != 4 && v != 5)		/* 알던 값이 아니면 쓰지 않는다 */
 		return -1;
 	return touch_pmu_wr(0x26, on ? 5 : 4) && touch_pmu(0x26) == (on ? 5 : 4) ? 0 : -1;
+}
+
+/* 통신 칩(전화·데이터)을 끈다. iBSS 가 켜 둔 채 넘겨주는데 배터리에 직접 물려 46mA 를 쓴다.
+ * 순서는 iOS 의 AppleBaseband::powerOffGated 와 같다: 리셋에 묶고, 단추를 놓고, 전원 칩 2번 핀(0x52)을 끈다(09 켜짐, 0B 꺼짐) */
+int touch_modem_off(void)
+{
+	int v = touch_pmu(0x52);
+
+	if ((v != 0x09 && v != 0x0B) || (gpio[BB_RST] & ~1u) != 0x212 || (gpio[BB_KEY] & ~1u) != 0x212)	/* 알던 값이 아니면 쓰지 않는다 */
+		return -1;
+	pin_out(BB_RST, 1);
+	pin_out(BB_KEY, 0);
+	if (v != 0x0B && (!touch_pmu_wr(0x52, 0x0B) || touch_pmu(0x52) != 0x0B))
+		return -1;
+	for (int i = 0; i < 50 && pin(BB_UP); i++)
+		usleep(20000);
+	return pin(BB_UP) ? -1 : 0;
 }
 
 /* 0x50 은 전원 칩 0번 핀의 기능이다. 0x04 가 기준 시계(32kHz) 내보내기, 0x02 는 그냥 켜짐이라 시계가 나오지 않는다 */

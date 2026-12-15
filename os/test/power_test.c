@@ -23,6 +23,7 @@ int battery_limit(void) { return limit_ma; }
 char battery_steps[96];
 int battery_set_limit(int ma) { raises += ma > 100; limit_ma = ma < supply ? ma : supply; return limit_ma; }
 int battery_charger(void) { return charger; }
+int touch_modem_off(void) { return 0; }
 int battery_resume(void) { return 0; }
 int battery_restart(void) { restarts++; if (works) state = BAT_CHARGING; return 0; }
 int battery_read(Battery *b) { memset(b, 0, sizeof(*b)); b->temp = temp; b->state = state; b->mah = mah; b->full_mah = 989; return broken ? -1 : 0; }

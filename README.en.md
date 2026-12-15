@@ -18,7 +18,8 @@ As of 2026-12-15. This is an early hobby project and does not replace a daily ph
 |---|---|
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
-| Power button turning the screen off and on | works. The backlight and the touch chip are switched off too (battery draw 195 mA → 157 mA) |
+| Power button turning the screen off and on | works. The backlight and the touch chip are switched off too (battery draw 195 mA → 157 mA, measured before the modem was turned off) |
+| Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time |
 | USB to a computer (serial shell, file push) | works |
 | Home screen, clock, device status, desk board, drawing pad | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |

@@ -8,8 +8,10 @@
  *    주는 쪽이 힘에 부쳐 칩이 한도를 떨어뜨리면 되는 데까지만 받고, 다시 꽂을 때까지 더 올리지 않는다.
  * 3) 전원 칩은 덜 찼는데도 "다 참"으로 멈출 때가 있다(켠 직후 95%). 그대로 두면 꽂혀 있어도 계속 닳는다.
  *    iOS 처럼 잔량이 95% 아래로 내려가면 충전을 새로 시작시킨다. 세 번 해도 충전이 안 되면 다시 꽂을 때까지 그만둔다.
+ * 4) 시작할 때 통신 칩을 끈다. 켜 둘 까닭이 없는데 배터리에서 늘 46mA 를 쓴다.
  */
 #include "battery.h"
+#include "touch.h"
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -69,6 +71,7 @@ int main(void)
 	}
 	if (battery_resume())				/* 지난번에 멈춘 채 죽었으면 되돌린다 */
 		say("USB 입력을 되돌리지 못했다\n");
+	say("통신 칩을 %s\n", touch_modem_off() ? "끄지 못했다" : "껐다");
 	while (!stop) {
 		int on = battery_power(), usb = usb_state();
 

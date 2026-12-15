@@ -9,7 +9,7 @@ F="-std=gnu11 -D_GNU_SOURCE -O2 -static -Wall -Wextra -Wno-unused-parameter -Wno
 for t in arm test; do
 	if [ $t = arm ]; then CC="arm-linux-gnueabihf-gcc -mcpu=cortex-a8 -mfpu=neon -ffast-math -s"; else CC="gcc -g -fsanitize=undefined -fno-sanitize-recover"; fi
 	D="$O/$t/os"; mkdir -p "$D"
-	$CC $F -pthread -o "$D/wm" "$H/wm.c" "$H/touch.c" "$H/ui.c" -lm
+	$CC $F -pthread -o "$D/wm" "$H/wm.c" "$H/lcd.c" "$H/touch.c" "$H/ui.c" -lm
 	$CC $F -o "$D/power" "$H/power.c" "$H/battery.c" "$H/touch.c"
 	$CC $F -o "$D/kexec" "$H/kexec.c"
 	for a in "$H"/apps/*/; do

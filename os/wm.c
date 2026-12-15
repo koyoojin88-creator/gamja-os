@@ -3,11 +3,12 @@
  * 화면 관리자. 앱을 따로 도는 프로그램으로 띄우고, 앱마다 그림판을 하나 주고, 앞에 있는 앱의 그림을 화면에 낸다.
  *
  * 터치: 앞에 있는 앱에 그대로 넘긴다. 칩을 켜고 읽는 일은 따로 도는 스레드가 한다(touch.c).
- * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불과 터치 칩도).
+ * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불, 화면 회로, 터치 칩까지).
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit.
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
 #include "ui.h"
+#include "lcd.h"
 #include "touch.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -44,6 +45,7 @@ static char toast[96];
 static long long toast_until;
 static volatile uint32_t *gpio;
 static int chips;	/* 전원 칩과 터치 칩에 말을 걸 수 있다 */
+static int panel;	/* 화면 회로를 끄고 켤 수 있다 */
 
 /* ---- 화면(DRM) ---- */
 static int io(unsigned long req, void *arg)
@@ -359,10 +361,16 @@ static void reap(void)
 }
 
 /* ---- 입력 ---- */
-static void light(int on)
+static void light(int on)			/* 끌 때는 불부터, 켤 때는 회로부터 */
 {
-	if (chips && touch_light(on))
-		fprintf(stderr, "화면 불을 %s 못함\n", on ? "켜지" : "끄지");
+	if (!on && chips && touch_light(0))
+		fprintf(stderr, "화면 불을 끄지 못함\n");
+	if (panel && !on && lcd_off())
+		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
+	for (int i = 0; panel && on && i < 3 && lcd_on(); i++)
+		fprintf(stderr, "화면 회로를 켜지 못함: %s\n", lcd_why);
+	if (on && chips && touch_light(1))
+		fprintf(stderr, "화면 불을 켜지 못함\n");
 }
 
 static void key(int k)
@@ -609,7 +617,9 @@ int main(void)
 		pthread_t t;
 		if (!(chips = !touch_map()))
 			fprintf(stderr, "전원 칩과 터치 칩의 자리를 열지 못함\n");
-		else if (light(1), !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
+		panel = !lcd_open();
+		light(1);			/* 화면을 끈 채 다시 떴을 수도 있다 */
+		if (chips && !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
 			pthread_create(&t, NULL, touch_thread, &tp[1]);
 	}
 	unlink(CMD_FIFO);
@@ -660,5 +670,7 @@ int main(void)
 	for (int i = 0; i < MAX_APPS; i++)
 		if (apps[i].pid)
 			kill(apps[i].pid, SIGTERM);
+	if (screen_off && !headless)		/* 새 커널은 화면 회로를 켤 줄 모른다(os/kexec.sh) */
+		light(1);
 	return 0;
 }

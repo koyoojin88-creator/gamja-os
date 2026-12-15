@@ -21,6 +21,7 @@ int  touch_talk(const uint8_t *tx, uint8_t *rx, int n, int divider);
 int  touch_report(int id, uint8_t *out, int max);	/* 칩 정보. 길이, 실패 -1 */
 int  touch_peek(uint32_t a, uint32_t *v);	/* 부트로더 상태에서 칩 메모리 읽기. 0 이면 됨 */
 int  touch_light(int on);			/* 화면 뒤의 불. 0 이면 됨 */
+int  touch_clocks_off(void);			/* 안 쓰는 회로의 클럭을 끈다. 0 이면 됨. touch_map 이 된 뒤에 부른다 */
 int  touch_modem_off(void);			/* 통신 칩을 끈다. 이미 꺼져 있어도 0, 안 되면 -1 */
 void touch_regs(const char *t);
 int  touch_pmu(int r);				/* 전원 칩 레지스터 읽기, 실패 -1 */

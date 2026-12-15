@@ -145,6 +145,26 @@ int touch_modem_off(void)
 	return pin(BB_UP) ? -1 : 0;
 }
 
+/* iBSS 가 켜 둔 클럭 가운데 감자 OS 가 쓰지 않는 열 개를 끈다. 합쳐서 5~6mA 다.
+ * 번호는 iOS 장치 트리의 device-clocks 표에서 읽었다. 0x0A(SPI1)는 터치, 0x20(시리얼 4번)은 잔량계가 쓰니 넣지 않는다.
+ * 소리나 NAND 드라이버를 만들면 그 번호를 여기서 뺀다. 꺼진 블록의 레지스터를 읽으면 멈출 수 있다 */
+int touch_clocks_off(void)
+{
+	static const uint8_t no[] = { 0x09, 0x0B, 0x0C, 0x0D,	/* SPI 0, 2, 3, 4 */
+				      0x18,			/* 소리 */
+				      0x1D, 0x1E, 0x1F,		/* 시리얼 1, 2, 3 */
+				      0x26, 0x27 };		/* NAND */
+	int left = 0;
+
+	for (unsigned i = 0; i < sizeof(no); i++) {
+		reg *r = clk + 0x78 / 4 + no[i];
+
+		*r &= ~0xFu;
+		left += (*r & 0xF) != 0;
+	}
+	return left ? -1 : 0;
+}
+
 /* 0x50 은 전원 칩 0번 핀의 기능이다. 0x04 가 기준 시계(32kHz) 내보내기, 0x02 는 그냥 켜짐이라 시계가 나오지 않는다 */
 int touch_power(int on)
 {

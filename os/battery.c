@@ -58,7 +58,7 @@ int battery_open(void)
 	close(fd);
 	if (y != MAP_FAILED && (clk[0x98 / 4] & 0xF) == 0xF)
 		phy = y;			/* USB 회로의 클럭이 켜져 있을 때만 */
-	if (clk == MAP_FAILED || u == MAP_FAILED || (clk[0x78 / 4 + 0x1E] & 0xF) != 0xF)
+	if (clk == MAP_FAILED || u == MAP_FAILED || (clk[0x78 / 4 + 0x20] & 0xF) != 0xF)
 		return -1;			/* 클럭이 꺼져 있으면 읽다가 멈출 수 있다 */
 	lock = open("/tmp/battery.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	uart = u;

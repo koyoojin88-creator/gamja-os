@@ -24,6 +24,7 @@ int  touch_light(int on);			/* 화면 뒤의 불. 0 이면 됨 */
 int  touch_clocks_off(void);			/* 안 쓰는 회로의 클럭을 끈다. 0 이면 됨. touch_map 이 된 뒤에 부른다 */
 int  touch_modem_off(void);			/* 통신 칩을 끈다. 이미 꺼져 있어도 0, 안 되면 -1 */
 void touch_regs(const char *t);
+int  touch_core(int low);			/* CPU 전압. 1 이면 1200mV, 0 이면 1300mV. 속도가 절반일 때만 낮춘다. 0 이면 됨 */
 int  touch_pmu(int r);				/* 전원 칩 레지스터 읽기, 실패 -1 */
 int  touch_pmu_wr(int r, int v);		/* 쓰기. 1 이면 됨. 아무 자리나 쓰지 않는다: 부르는 곳은 touch.c 와 battery.c 뿐 */
 #endif

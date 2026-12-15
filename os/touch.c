@@ -128,6 +128,27 @@ int touch_light(int on)
 	return touch_pmu_wr(0x26, on ? 5 : 4) && touch_pmu(0x26) == (on ? 5 : 4) ? 0 : -1;
 }
 
+/* CPU 전압. 전원 칩 0x14 의 아래 다섯 비트 × 25mV + 725mV 이고, 0x23 비트 6 을 쓰면 바뀐다(저절로 내려간다).
+ * 1200mV 는 iOS 가 300MHz 에서 쓰는 값이다. 꼭 속도를 먼저 낮추고 부르고, 0 을 받은 뒤에만 속도를 올린다.
+ * 더 낮은 값(이 폰은 1125mV)도 있지만 iOS 는 USB 회로가 켜져 있으면 쓰지 않는 것으로 읽힌다. 우리는 켜 두므로 쓰지 않는다 */
+int touch_core(int low)
+{
+	int v = touch_pmu(0x14), s = touch_pmu(0x23), want = low ? 0x13 : 0x17;
+
+	if (low && v == want)		/* 올릴 때는 값이 같아도 다시 쓴다. 지난번에 0x23 쓰기만 실패했을 수 있다 */
+		return 0;
+	if ((v != 0x13 && v != 0x17) || s < 0 || (s & 0x80))	/* 알던 값이 아니면 쓰지 않는다 */
+		return -1;
+	if (!touch_pmu_wr(0x14, want) || touch_pmu(0x14) != want) {
+		touch_pmu_wr(0x14, v);
+		return -1;
+	}
+	if (!touch_pmu_wr(0x23, s | 0x40))
+		return -1;
+	usleep(2000);
+	return 0;
+}
+
 /* 통신 칩(전화·데이터)을 끈다. iBSS 가 켜 둔 채 넘겨주는데 배터리에 직접 물려 46mA 를 쓴다.
  * 순서는 iOS 의 AppleBaseband::powerOffGated 와 같다: 리셋에 묶고, 단추를 놓고, 전원 칩 2번 핀(0x52)을 끈다(09 켜짐, 0B 꺼짐) */
 int touch_modem_off(void)

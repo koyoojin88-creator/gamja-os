@@ -6,7 +6,7 @@
  *  - 0xBF100004 (PLL0), 0xBF10000C (PLL2): 비트 1~3 이 마지막에 2 로 나누는 횟수다. 둘 다 하나 올린다.
  *  - 0xBFC00010 (메모리 제어기): 메모리를 새로 고치는 간격을 메모리 클럭 수로 센다. 클럭이 절반이면 값도 절반이어야
  *    실제 간격이 그대로다. 늦어지면 내용이 사라지므로, 낮출 때는 이것부터 쓰고 올릴 때는 맨 나중에 쓴다.
- * 전압은 건드리지 않는다. 값은 이 폰의 iBSS 가 둔 것을 읽은 것이고(2026-12-15), 다르면 아무것도 하지 않는다.
+ * 전압은 touch.c 의 touch_core 가 바꾼다. 값은 이 폰의 iBSS 가 둔 것을 읽은 것이고(2026-12-15), 다르면 아무것도 하지 않는다.
  * 커널의 타이머 드라이버가 다시 걸기 전에 멈추는 판이어야 한다. 그전 판은 절반 속도에서 알람을 놓쳐 시계가 멈춘다.
  */
 #include "cpu.h"
@@ -17,6 +17,7 @@
 
 typedef volatile uint32_t reg;
 static reg *clk, *mcu;
+static int fuse = -1;			/* 칩마다 다르게 새긴 전압 값, 못 읽었으면 -1 */
 enum { PLL0 = 1, PLL2 = 3, BUS = 4, CPU = 0x4C / 4, REFRESH = 4 };
 static const uint32_t pll0[2] = { 0x00669601, 0x00669603 }, pll2[2] = { 0x00666403, 0x00666405 }, refresh[2] = { 0x617, 0x30B };
 
@@ -28,7 +29,7 @@ int cpu_open(void)
 	return -1;				/* 시험용 가상머신에서는 이 주소가 다른 것이다 */
 #endif
 	int fd;
-	void *a, *b;
+	void *a, *b, *f;
 
 	if (mcu)
 		return 0;
@@ -36,13 +37,21 @@ int cpu_open(void)
 		return -1;
 	a = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0xBF100000);
 	b = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0xBFC00000);
+	f = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, 0xBF500000);
 	close(fd);
 	if (a == MAP_FAILED || b == MAP_FAILED)
 		return -1;
+	if (f != MAP_FAILED) {
+		fuse = ((reg *)f)[3] >> 16 & 63;
+		munmap(f, 0x1000);
+	}
 	clk = a;
 	mcu = b;
 	return 0;
 }
+
+/* 600MHz 전압은 1175 + 25 * (새긴 값 / 8) mV 다(iOS 6.1.6 의 iBEC). touch_core 가 되돌려 놓는 1300mV 와 같은 칩에서만 전압을 바꾼다 */
+int cpu_core_1300(void) { return fuse >> 3 == 5; }
 
 int cpu_is_slow(void)
 {

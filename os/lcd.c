@@ -2,7 +2,7 @@
 /*
  * 3GS 화면 회로 끄고 켜기. 패널(Pinot) ← MIPI DSI(0x89000000) ← CLCD(0x85400000) ← 화면 메모리 순으로 물려 있다.
  *
- * 화면 뒤의 불만 끄면 이 셋은 계속 돈다. 초당 60번 화면 메모리를 읽어 패널로 보낸다.
+ * 화면 뒤의 불만 끄면 이 셋은 계속 돈다. 화면 메모리를 되풀이해 읽어 패널로 보낸다.
  * 순서는 iOS 6.1.6 의 ApplePinotLCD::_lcdEnable 과 AppleSamsungMIPIDSI 를 읽고 맞췄고,
  * 레지스터 이름과 뜻은 openiBoot plat-s5l8920 의 clcd.c·mipi_dsim.c(GPL-3.0-or-later)를 보고 다시 썼다.
  * 값은 이 폰의 iBSS 가 켜 둔 상태에서 읽은 것이다(2026-12-15). 크기나 패널이 다르면 끄지 않는다.

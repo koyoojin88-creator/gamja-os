@@ -3,6 +3,7 @@
  * 전원 돌보기. 화면 관리자와 따로 돌며 2초마다 본다(os/run 이 띄운다).
  *
  * 1) 케이블을 뽑으면 USB 연결을 끊고(커널이 신호 회로를 꺼서 11mA 가 준다), 꽂으면 다시 붙인다.
+ *    화면까지 꺼져 있으면 CPU 전압을 가장 낮은 단계로 내린다(3mA). USB 신호 회로를 켜기 전에 꼭 되돌린다.
  *    꽂혀 있는데 6초 동안 컴퓨터가 폰을 받아들이지 않으면 벽 충전기인지 보고, 아니면 연결을 껐다 켠다.
  * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들였거나 벽 충전기일 때만 450mA 로 올린다.
  *    배터리가 너무 차거나 뜨겁거나 값을 읽지 못하면 다시 100mA 로 낮춘다. 100mA 로는 폰이 쓰는 만큼도 안 되어 충전되지 않는다.
@@ -74,6 +75,7 @@ int main(void)
 		say("USB 입력을 되돌리지 못했다\n");
 	say("통신 칩을 %s\n", touch_modem_off() ? "끄지 못했다" : "껐다");
 	say("안 쓰는 클럭을 %s\n", touch_clocks_off() ? "끄지 못했다" : "껐다");
+	touch_rest(0);
 	while (!stop) {
 		int on = battery_power(), usb = usb_state();
 
@@ -83,10 +85,17 @@ int main(void)
 			put("disconnect");
 			off = 1;
 		} else if (on == 1 && off) {			/* 벽 충전기를 가릴 때도 신호 회로가 있어야 한다 */
+			if (touch_rest(0)) {			/* 전압을 올린 뒤에만 켠다 */
+				say("CPU 전압을 되돌리지 못했다\n");
+				sleep(2);
+				continue;
+			}
 			say("케이블이 꽂혀 USB 를 켠다\n");
 			put("connect");
 			off = 0;
 		}
+		if (off && on != 1)
+			touch_rest(1);				/* 화면이 켜져 있으면 아무것도 하지 않는다 */
 		if (wall && limit > 100 && battery_limit() != limit) {	/* 칩이 한도를 낮췄으면 그새 다른 데 꽂았을 수 있다 */
 			say("칩이 한도를 낮췄다(%dmA 였다)\n", limit);
 			waited = wall = limit = 0;
@@ -162,6 +171,7 @@ int main(void)
 		}
 		sleep(2);
 	}
+	touch_rest(0);
 	if (off)
 		put("connect");
 	battery_set_limit(100);					/* 돌보는 프로그램이 없으면 낮춰 둔다 */

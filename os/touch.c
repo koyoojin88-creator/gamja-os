@@ -10,7 +10,7 @@
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
  *
- * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
+ * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), CPU 전압(0x14, 0x23), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
  * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
  */
 #include "touch.h"
@@ -129,15 +129,30 @@ int touch_light(int on)
 }
 
 /* CPU 전압. 전원 칩 0x14 의 아래 다섯 비트 × 25mV + 725mV 이고, 0x23 비트 6 을 쓰면 바뀐다(저절로 내려간다).
- * 1200mV 는 iOS 가 300MHz 에서 쓰는 값이다. 꼭 속도를 먼저 낮추고 부르고, 0 을 받은 뒤에만 속도를 올린다.
- * 더 낮은 값(이 폰은 1125mV)도 있지만 iOS 는 USB 회로가 켜져 있으면 쓰지 않는 것으로 읽힌다. 시험하지 않았으니 쓰지 않는다 */
-int touch_core(int low)
-{
-	int v = touch_pmu(0x14), s = touch_pmu(0x23), want = low ? 0x13 : 0x17;
+ * 값은 모두 iOS 가 이 칩에 쓰는 것이다. 세 단계를 둘이 나눠 맡는다.
+ *   1300(600MHz) ↔ 1200(300MHz): 화면 관리자가 touch_core 로. 꼭 속도를 먼저 낮추고 부르고, 0 을 받은 뒤에만 속도를 올린다
+ *   1200 ↔ 가장 낮은 단계(300MHz 이고 USB 신호 회로가 꺼졌을 때만): 전원 돌보기가 touch_rest 로
+ * 읽고 고쳐 쓰는 사이에 다른 쪽이 끼어들면 낮은 전압에서 속도가 오를 수 있어 처음부터 끝까지 잠근다 */
+enum { V1300 = 0x17, V1200 = 0x13, V975 = 10 };
+static pthread_mutex_t core_turn = PTHREAD_MUTEX_INITIALIZER;
 
-	if (low && v == want)		/* 올릴 때는 값이 같아도 다시 쓴다. 지난번에 0x23 쓰기만 실패했을 수 있다 */
-		return 0;
-	if ((v != 0x13 && v != 0x17) || s < 0 || (s & 0x80))	/* 알던 값이 아니면 쓰지 않는다 */
+static int core_take(void)
+{
+	static int fd = -1;
+
+	pthread_mutex_lock(&core_turn);
+	if (fd < 0)
+		fd = open("/tmp/core.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	flock(fd, LOCK_EX);
+	return fd;
+}
+static void core_give(int fd) { flock(fd, LOCK_UN); pthread_mutex_unlock(&core_turn); }
+
+static int core_set(int v, int want)
+{
+	int s = touch_pmu(0x23);
+
+	if (s < 0 || (s & 0x80))		/* 알던 값이 아니면 쓰지 않는다 */
 		return -1;
 	if (!touch_pmu_wr(0x14, want) || touch_pmu(0x14) != want) {
 		touch_pmu_wr(0x14, v);
@@ -147,6 +162,44 @@ int touch_core(int low)
 		return -1;
 	usleep(2000);
 	return 0;
+}
+
+int touch_core(int low)
+{
+	int fd = core_take(), v = touch_pmu(0x14), r = -1;
+
+	if (low && v == V1200)			/* 올릴 때는 값이 같아도 다시 쓴다. 지난번에 0x23 쓰기만 실패했을 수 있다 */
+		r = 0;
+	else if (v == V1300 || (v >= V975 && v <= V1200))
+		r = core_set(v, low ? V1200 : V1300);
+	core_give(fd);
+	return r;
+}
+
+/* 가장 낮은 단계는 칩마다 달라서 새긴 값으로 셈한다(iBEC 6.1.6: 975 + 25 × 아래 세 비트). iOS 는 USB 신호 회로나 카메라 회로가
+ * 켜져 있으면 이 단계를 쓰지 않는다. 카메라는 감자 OS 가 켜지 않으니 보지 않는다 */
+int touch_rest(int on)
+{
+	static reg *fuse, *phy;
+	int fd, v, r = 0;
+
+	if (!phy && (fd = open("/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC)) >= 0) {
+		void *a = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0xBF500000), *b = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0x86000000);
+
+		close(fd);
+		if (a != MAP_FAILED && b != MAP_FAILED)
+			fuse = a, phy = b;
+	}
+	if (on && (!phy || clk[1] != 0x00669603 || (clk[0x98 / 4] & 0xF) != 0xF || phy[0] != 0x19))	/* 절반 속도, USB 클럭 켜짐, 신호 회로 꺼짐 */
+		return -1;
+	fd = core_take();
+	v = touch_pmu(0x14);
+	if (on && v == V1200)
+		r = core_set(v, V975 + (fuse[3] >> 16 & 7));
+	else if (!on && v < V1200)		/* 못 읽었으면(-1) 실패 */
+		r = v >= V975 ? core_set(v, V1200) : -1;
+	core_give(fd);
+	return r;
 }
 
 /* 통신 칩(전화·데이터)을 끈다. iBSS 가 켜 둔 채 넘겨주는데 배터리에 직접 물려 46mA 를 쓴다.

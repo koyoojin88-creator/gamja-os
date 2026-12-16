@@ -9,13 +9,14 @@ static unsigned fake_sleep(unsigned s);
 #define sleep fake_sleep
 #define fopen fake_fopen
 static FILE *fake_fopen(const char *p, const char *m);
+static void harvest(void);
 #include "../power.c"
 #undef main
 #undef sleep
 #undef fopen
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
-static int pulled, blind;
+static int pulled, blind, rest, early;
 static char wrote[32];
 static int state = BAT_CHARGING, mah = 900, restarts, works = 1, charger, supply = 450, raises;
 
@@ -25,6 +26,7 @@ int battery_limit(void) { return limit_ma; }
 char battery_steps[96];
 int battery_set_limit(int ma) { raises += ma > 100; limit_ma = ma < supply ? ma : supply; return limit_ma; }
 int battery_charger(void) { blind |= pulled; return charger; }	/* USB 를 끈 채 물으면 안 된다 */
+int touch_rest(int on) { harvest(); if (on && !pulled) early = 1; rest = on; return 0; }	/* USB 를 끈 뒤에만 낮춰야 한다 */
 int touch_modem_off(void) { return 0; }
 int touch_clocks_off(void) { return 0; }
 int battery_resume(void) { return 0; }
@@ -37,7 +39,7 @@ static void harvest(void)
 	if (!strncmp(wrote, "disc", 4))
 		pulled = 1, resets++;
 	else if (!strncmp(wrote, "conn", 4))
-		pulled = 0;
+		early |= rest, pulled = 0;		/* 전압을 올린 뒤에만 켜야 한다 */
 	wrote[0] = 0;
 }
 
@@ -76,8 +78,8 @@ static void times(const char *what, int n)
 static void usb(const char *what, int off)
 {
 	harvest();
-	printf("%3d초 %s: USB %s %s\n", now, what, pulled ? "끔" : "켬", pulled == off ? "맞음" : "틀림");
-	bad |= pulled != off;
+	printf("%3d초 %s: USB %s, 전압 %s %s\n", now, what, pulled ? "끔" : "켬", rest ? "가장 낮음" : "보통", pulled == off && rest == off ? "맞음" : "틀림");
+	bad |= pulled != off || rest != off;
 }
 
 static unsigned fake_sleep(unsigned s)
@@ -131,6 +133,7 @@ int main(void)
 	want("돌보기가 끝남", 100);
 	usb("돌보기가 끝남", 0);
 	printf("USB 를 끈 채 충전기를 가린 적 %s\n", blind ? "있음 틀림" : "없음 맞음");
-	bad |= blind;
+	printf("USB 가 켜진 채 전압이 가장 낮았던 적 %s\n", early ? "있음 틀림" : "없음 맞음");
+	bad |= blind || early;
 	return bad;
 }

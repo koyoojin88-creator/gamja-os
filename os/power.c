@@ -2,7 +2,8 @@
 /*
  * 전원 돌보기. 화면 관리자와 따로 돌며 2초마다 본다(os/run 이 띄운다).
  *
- * 1) 케이블을 다시 꽂으면 USB 를 다시 붙인다. 컨트롤러는 한번 뽑히면 저절로 깨어나지 않아 연결을 껐다 켜 준다.
+ * 1) 케이블을 뽑으면 USB 연결을 끊고(커널이 신호 회로를 꺼서 11mA 가 준다), 꽂으면 다시 붙인다.
+ *    꽂혀 있는데 6초 동안 컴퓨터가 폰을 받아들이지 않으면 벽 충전기인지 보고, 아니면 연결을 껐다 켠다.
  * 2) 다시 꽂으면 전원 칩이 USB 한도를 100mA 로 낮춰 배터리가 닳는다. 컴퓨터가 폰을 받아들였거나 벽 충전기일 때만 450mA 로 올린다.
  *    배터리가 너무 차거나 뜨겁거나 값을 읽지 못하면 다시 100mA 로 낮춘다. 100mA 로는 폰이 쓰는 만큼도 안 되어 충전되지 않는다.
  *    주는 쪽이 힘에 부쳐 칩이 한도를 떨어뜨리면 되는 데까지만 받고, 다시 꽂을 때까지 더 올리지 않는다.
@@ -59,7 +60,7 @@ static int usb_state(void)
 
 int main(void)
 {
-	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0, tries = 0, wait = 0, wall = 0, top = 450, again = 0, joined = 0;
+	int waited = 0, retry = 3, good = 0, temp_ok = 0, fails = 0, beat = 0, limit = 0, tries = 0, wait = 0, wall = 0, top = 450, again = 0, joined = 0, gone = 0, off = 0;
 
 	signal(SIGTERM, bye);
 	signal(SIGINT, bye);
@@ -76,6 +77,16 @@ int main(void)
 	while (!stop) {
 		int on = battery_power(), usb = usb_state();
 
+		gone = on == 0 ? gone + 1 : 0;
+		if (gone == 2) {				/* 한 번 잘못 읽은 것에 끊지 않는다 */
+			say("케이블이 빠져 USB 를 끈다\n");
+			put("disconnect");
+			off = 1;
+		} else if (on == 1 && off) {			/* 벽 충전기를 가릴 때도 신호 회로가 있어야 한다 */
+			say("케이블이 꽂혀 USB 를 켠다\n");
+			put("connect");
+			off = 0;
+		}
 		if (wall && limit > 100 && battery_limit() != limit) {	/* 칩이 한도를 낮췄으면 그새 다른 데 꽂았을 수 있다 */
 			say("칩이 한도를 낮췄다(%dmA 였다)\n", limit);
 			waited = wall = limit = 0;
@@ -151,6 +162,8 @@ int main(void)
 		}
 		sleep(2);
 	}
+	if (off)
+		put("connect");
 	battery_set_limit(100);					/* 돌보는 프로그램이 없으면 낮춰 둔다 */
 	return 0;
 }

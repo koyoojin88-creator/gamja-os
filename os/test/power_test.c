@@ -15,6 +15,8 @@ static FILE *fake_fopen(const char *p, const char *m);
 #undef fopen
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
+static int pulled, blind;
+static char wrote[32];
 static int state = BAT_CHARGING, mah = 900, restarts, works = 1, charger, supply = 450, raises;
 
 int battery_open(void) { return 0; }
@@ -22,22 +24,34 @@ int battery_power(void) { return plugged; }
 int battery_limit(void) { return limit_ma; }
 char battery_steps[96];
 int battery_set_limit(int ma) { raises += ma > 100; limit_ma = ma < supply ? ma : supply; return limit_ma; }
-int battery_charger(void) { return charger; }
+int battery_charger(void) { blind |= pulled; return charger; }	/* USB 를 끈 채 물으면 안 된다 */
 int touch_modem_off(void) { return 0; }
 int touch_clocks_off(void) { return 0; }
 int battery_resume(void) { return 0; }
 int battery_restart(void) { restarts++; if (works) state = BAT_CHARGING; return 0; }
 int battery_read(Battery *b) { memset(b, 0, sizeof(*b)); b->temp = temp; b->state = state; b->mah = mah; b->full_mah = 989; return broken ? -1 : 0; }
 
+/* soft_connect 에 쓴 말. 끊은 횟수를 센다 */
+static void harvest(void)
+{
+	if (!strncmp(wrote, "disc", 4))
+		pulled = 1, resets++;
+	else if (!strncmp(wrote, "conn", 4))
+		pulled = 0;
+	wrote[0] = 0;
+}
+
 static FILE *fake_fopen(const char *p, const char *m)
 {
-	FILE *f = tmpfile();
+	FILE *f;
 
+	harvest();
+	if (strstr(p, "soft_connect"))
+		return fmemopen(wrote, sizeof(wrote), "w");
+	f = tmpfile();
 	if (*m == 'r') {
-		fputs(joined ? "configured\n" : "not attached\n", f);
+		fputs(joined && plugged && !pulled ? "configured\n" : "not attached\n", f);
 		rewind(f);
-	} else if (strstr(p, "soft_connect")) {
-		resets++;
 	}
 	return f;
 }
@@ -57,6 +71,13 @@ static void times(const char *what, int n)
 	printf("%3d초 %s: 새로 시작 %d번 %s\n", now, what, restarts, ok ? "맞음" : "틀림");
 	bad |= !ok;
 	restarts = 0;
+}
+
+static void usb(const char *what, int off)
+{
+	harvest();
+	printf("%3d초 %s: USB %s %s\n", now, what, pulled ? "끔" : "켬", pulled == off ? "맞음" : "틀림");
+	bad |= pulled != off;
 }
 
 static unsigned fake_sleep(unsigned s)
@@ -79,7 +100,11 @@ static unsigned fake_sleep(unsigned s)
 	if (AT(300)) { times("다 참, 95.0%", 0); mah = 939; }
 	if (AT(400)) { times("다 참, 94.9%", 1); works = 0; state = BAT_DONE; }
 	if (AT(3000)) { times("해도 안 되면", 3); plugged = 0; }
-	if (AT(3010)) { plugged = 1; temp = 450; }
+	if (AT(3010)) { usb("뽑음", 1); plugged = 1; temp = 450; }
+	if (AT(3014)) usb("꽂음", 0);
+	if (AT(3030)) plugged = 0;
+	if (AT(3032)) plugged = 1;
+	if (AT(3034)) usb("한 번만 빠진 것으로 읽힘", 0);
 	if (AT(3100)) { times("다시 꽂았지만 뜨거우면", 0); temp = 330; works = 1; }
 	if (AT(3200)) { times("식으면", 1); plugged = 0; }
 	if (AT(3210)) { plugged = charger = 1; joined = 0; limit_ma = 100; resets = 0; }
@@ -95,7 +120,8 @@ static unsigned fake_sleep(unsigned s)
 	if (AT(3600)) { want("350mA 까지만 주는 충전기", 350); printf("%d초 올리기 %d번 %s\n", now, raises, raises == 1 ? "맞음" : "틀림"); bad |= raises != 1; plugged = 0; }
 	if (AT(3610)) { plugged = 1; supply = 100; raises = 0; }
 	if (AT(3800)) { want("100mA 뿐인 충전기", 100); printf("%d초 올리기 %d번 %s\n", now, raises, raises == 1 ? "맞음" : "틀림"); bad |= raises != 1; supply = 450; }
-	if (AT(3980)) { want("5분 뒤 다시 해 봄", 450); stop = 1; }
+	if (AT(3980)) { want("5분 뒤 다시 해 봄", 450); plugged = 0; }
+	if (AT(3990)) { usb("다시 뽑음", 1); stop = 1; }
 	return 0;
 }
 
@@ -103,5 +129,8 @@ int main(void)
 {
 	power_main();
 	want("돌보기가 끝남", 100);
+	usb("돌보기가 끝남", 0);
+	printf("USB 를 끈 채 충전기를 가린 적 %s\n", blind ? "있음 틀림" : "없음 맞음");
+	bad |= blind;
 	return bad;
 }

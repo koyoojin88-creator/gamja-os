@@ -2,11 +2,13 @@
 /*
  * Apple S5L8920 (iPhone 3GS) USB 2.0 device PHY.
  *
- * iBSS 가 우리를 USB 로 받았으니 부팅 때 PHY 와 클럭은 이미 켜져 있다. 그래서 iBSS 가 둔 값을 그대로 쓰고
- * 클럭 게이트만 켜져 있는지 본다(2026-12-13 기기에서 이대로 맥과 고속으로 붙었다).
- * 끄는 동작은 일부러 비워 두었다. 잘못 끄면 DFU 부터 다시 해야 한다.
+ * iBSS 가 우리를 USB 로 받았으니 부팅 때 PHY 와 클럭은 이미 켜져 있다. 켜져 있으면 iBSS 가 둔 값을 그대로 쓴다.
+ * 케이블을 뽑은 동안 PHY 를 끄면 배터리에서 나가는 전류가 11mA 준다(2026-12-16 기기에서 잼). 끄고 켜는 순서는 iOS 6.1.6 과 같다.
+ * 클럭은 꺼도 더 줄지 않아 켜 둔다. 꺼진 채 레지스터를 건드리면 멈출 수 있어서다.
+ * 다음 커널로 갈아탈 때는 iBSS 가 그랬듯 켜서 넘긴다. 끄는 코드가 없던 옛 커널은 PHY 를 켤 줄 모른다.
  * 블록 자리(0x86000000)와 클럭 게이트 번호는 openiBoot 소스에서 알아냈다.
  */
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -21,6 +23,9 @@
 #define PHY_UNK44	0x44
 
 #define GATE_ON			0xf
+#define PWR_ON			0x6
+#define PWR_OFF			0x19
+#define TUNE			0xe3f	/* iBSS 가 쓰는 값 */
 
 struct s5l_usbphy {
 	struct device *dev;
@@ -71,9 +76,49 @@ static int s5l_usbphy_init(struct phy *phy)
 	return 0;
 }
 
+static void s5l_usbphy_reset(struct s5l_usbphy *p)
+{
+	writel(1, p->base + PHY_RST);
+	udelay(20);
+	writel(0, p->base + PHY_RST);
+	usleep_range(1000, 1500);
+}
+
+static int s5l_usbphy_power_on(struct phy *phy)
+{
+	struct s5l_usbphy *p = phy_get_drvdata(phy);
+
+	if (readl(p->base + PHY_PWR) == PWR_ON)
+		return 0;
+	writel(0xf, p->base + PHY_PWR);
+	writel(1, p->base + PHY_CLK);
+	writel(TUNE, p->base + PHY_UNK44);
+	usleep_range(100, 200);
+	writel(PWR_ON, p->base + PHY_PWR);
+	s5l_usbphy_reset(p);
+	s5l_usbphy_reset(p);
+	writel(readl(p->base + PHY_UNK1C) | 2, p->base + PHY_UNK1C);	/* 기기 쪽으로 쓴다 */
+	return 0;
+}
+
+/* dwc2 가 연결을 끊고 인터럽트를 막은 뒤에 부른다 */
+static int s5l_usbphy_power_off(struct phy *phy)
+{
+	struct s5l_usbphy *p = phy_get_drvdata(phy);
+
+	s5l_usbphy_reset(p);
+	writel(readl(p->base + PHY_PWR) | 9, p->base + PHY_PWR);
+	writel(1, p->base + PHY_RST);
+	writel(PWR_OFF, p->base + PHY_PWR);
+	s5l_usbphy_reset(p);
+	return 0;
+}
+
 static const struct phy_ops s5l_usbphy_ops = {
-	.init	= s5l_usbphy_init,
-	.owner	= THIS_MODULE,
+	.init		= s5l_usbphy_init,
+	.power_on	= s5l_usbphy_power_on,
+	.power_off	= s5l_usbphy_power_off,
+	.owner		= THIS_MODULE,
 };
 
 static int s5l_usbphy_probe(struct platform_device *pdev)
@@ -97,16 +142,24 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 
 	s5l_usbphy_show(p, "iBSS");
 
-	s5l_usbphy_show_otg(dev);
-
 	phy = devm_phy_create(dev, NULL, &s5l_usbphy_ops);
 	if (IS_ERR(phy))
 		return PTR_ERR(phy);
 	phy_set_bus_width(phy, 16);
 	phy_set_drvdata(phy, p);
+	platform_set_drvdata(pdev, phy);
+
+	s5l_usbphy_init(phy);
+	s5l_usbphy_power_on(phy);	/* 꺼진 채 넘어왔으면 컨트롤러를 읽기 전에 켠다 */
+	s5l_usbphy_show_otg(dev);
 
 	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
 	return PTR_ERR_OR_ZERO(provider);
+}
+
+static void s5l_usbphy_shutdown(struct platform_device *pdev)
+{
+	s5l_usbphy_power_on(platform_get_drvdata(pdev));
 }
 
 static const struct of_device_id s5l_usbphy_of_match[] = {
@@ -116,8 +169,9 @@ static const struct of_device_id s5l_usbphy_of_match[] = {
 MODULE_DEVICE_TABLE(of, s5l_usbphy_of_match);
 
 static struct platform_driver s5l_usbphy_driver = {
-	.probe	= s5l_usbphy_probe,
-	.driver	= {
+	.probe		= s5l_usbphy_probe,
+	.shutdown	= s5l_usbphy_shutdown,
+	.driver		= {
 		.name		= "s5l8920-usb-phy",
 		.of_match_table	= s5l_usbphy_of_match,
 	},

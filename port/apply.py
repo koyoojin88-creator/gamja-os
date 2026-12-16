@@ -128,7 +128,15 @@ def rearm(s):
 
 
 edit(K / "drivers/usb/dwc2/gadget.c", "s5l_rearm", rearm)
-for f, marker in [("drivers/usb/dwc2/gadget.c", "if (s5l_rearm)"), ("drivers/phy/Kconfig", "PHY_S5L8920_USB"), ("drivers/phy/Makefile", "phy-s5l8920-usb.o"),
+
+# 연결을 끊으면 dwc2 가 PHY 를 끈다. 그 뒤 인터럽트가 와서 꺼진 컨트롤러를 읽는 일이 없게 먼저 막는다(다시 붙일 때 dwc2 가 새로 쓴다).
+UDC_STOP = "\tspin_lock_irqsave(&hsotg->lock, flags);\n\n\thsotg->driver = NULL;\n"
+edit(K / "drivers/usb/dwc2/gadget.c", "the PHY goes off next",
+     lambda s: s.replace(UDC_STOP, "\tspin_lock_irqsave(&hsotg->lock, flags);\n\n"
+                         "\t/* the PHY goes off next, no interrupt may touch the core */\n"
+                         "\tdwc2_writel(hsotg, 0, GINTMSK);\n\tdwc2_disable_global_interrupts(hsotg);\n\n"
+                         "\thsotg->driver = NULL;\n", 1))
+for f, marker in [("drivers/usb/dwc2/gadget.c", "if (s5l_rearm)"), ("drivers/usb/dwc2/gadget.c", "the PHY goes off next"), ("drivers/phy/Kconfig", "PHY_S5L8920_USB"), ("drivers/phy/Makefile", "phy-s5l8920-usb.o"),
                   ("drivers/usb/dwc2/params.c", "apple,s5l8920-otg")]:
     if marker not in (K / f).read_text():
         sys.exit(f"{f} 에 붙일 자리를 못 찾음")

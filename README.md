@@ -51,7 +51,7 @@
 - 커널에 네트워크 소켓이 없어서 화면 관리자가 앱에 메모리 그림판과 파이프 둘을 파일 번호로 물려준다.
 - 앱 넷과 화면 관리자를 합쳐 메모리를 약 9MB 쓰고, 쉴 때 CPU 는 0% 였다(2026-12-13 3GS 에서 잰 값).
 
-하드웨어에서 알아낸 것은 [docs/hardware.md](docs/hardware.md)에 있다.
+하드웨어에서 알아낸 것은 [docs/hardware.md](docs/hardware.md)에, 잠들고 깨어나는 설계는 [docs/sleep.md](docs/sleep.md)에 있다.
 
 ## 빌드
 

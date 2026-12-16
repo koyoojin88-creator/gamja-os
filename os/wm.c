@@ -364,33 +364,69 @@ static void reap(void)
 }
 
 /* ---- 입력 ---- */
-static void light(int on)			/* 끌 때는 불, 회로, CPU 속도, 전압 순이고 켤 때는 거꾸로다 */
+/* 켤 때는 전압과 속도를 먼저 되돌리고, 화면 회로와 불은 따로 도는 스레드가 켠다. 패널이 깨어나는 데 0.2초가 걸리는데
+ * 그동안 터치 칩도 켜지고(touch_thread) 앱도 새 그림을 그린다. 끌 때는 불, 회로, 속도, 전압 순으로 거꾸로 간다 */
+static pthread_t lit_t;
+static int lit_run;			/* 스레드를 띄웠고 아직 거두지 않았다 */
+static volatile int dark;		/* 깨어나는 중이고 화면이 아직 까맣다 */
+static volatile long long wake_at;
+
+static void cpu_up(void)
 {
-	for (int i = 0, r = -1; speed && on && i < 3 && r; i++)	/* 전압이 돌아온 다음에만 속도를 올린다 */
+	for (int i = 0, r = -1; speed && i < 3 && r; i++)	/* 전압이 돌아온 다음에만 속도를 올린다 */
 		if ((r = (volt && touch_core(0)) || cpu_slow(0)))
 			fprintf(stderr, "CPU 속도를 되돌리지 못함\n");
-	if (!on && chips && touch_light(0))
-		fprintf(stderr, "화면 불을 끄지 못함\n");
-	if (panel && !on && lcd_off())
-		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
-	else if (speed && panel && !on && (cpu_slow(1) || (volt && touch_core(1))))	/* 화면이 도는 동안에는 낮추지 않는다 */
-		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
-	for (int i = 0; panel && on && i < 3 && lcd_on(); i++)
+}
+
+static void *lit_up(void *arg)
+{
+	(void)arg;
+	for (int i = 0; panel && i < 3 && lcd_on(); i++)
 		fprintf(stderr, "화면 회로를 켜지 못함: %s\n", lcd_why);
-	if (on && chips && touch_light(1))
+	if (chips && touch_light(1))
 		fprintf(stderr, "화면 불을 켜지 못함\n");
+	dark = 0;
+	if (wake_at)
+		fprintf(stderr, "화면 켜짐(버튼 뒤 %lldms)\n", ui_ms() - wake_at);
+	return NULL;
+}
+
+static void lit_wait(void)
+{
+	if (lit_run)
+		pthread_join(lit_t, NULL);
+	lit_run = 0;
+}
+
+static void light_off(void)
+{
+	lit_wait();
+	if (chips && touch_light(0))
+		fprintf(stderr, "화면 불을 끄지 못함\n");
+	if (panel && lcd_off())
+		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
+	else if (speed && panel && (cpu_slow(1) || (volt && touch_core(1))))	/* 화면이 도는 동안에는 낮추지 않는다 */
+		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
 }
 
 static void key(int k)
 {
-	if (screen_off || k == KEY_POWER) {	/* 꺼져 있을 때는 아무 버튼이나 켠다 */
-		screen_off = !screen_off;
-		tell(front, EV_FOCUS, !screen_off);
-		if (screen_off)
-			light(0);
+	if (screen_off) {			/* 꺼져 있을 때는 아무 버튼이나 켠다 */
+		wake_at = ui_ms();
+		cpu_up();
+		dark = 1;
+		screen_off = 0;			/* 여기서 터치 스레드도 칩을 켜기 시작한다 */
+		tell(front, EV_FOCUS, 1);
 		redraw();
-		if (!screen_off)		/* 다 그린 뒤에 켜야 옛 그림이 번쩍이지 않는다 */
-			light(1);
+		if (!(lit_run = !pthread_create(&lit_t, NULL, lit_up, NULL)))
+			lit_up(NULL);
+		return;
+	}
+	if (k == KEY_POWER) {
+		screen_off = 1;
+		tell(front, EV_FOCUS, 0);
+		light_off();
+		redraw();
 		return;
 	}
 	struct app *home = app_find("home");
@@ -423,13 +459,14 @@ static void buttons(void)
 	}
 }
 
-/* 손가락을 댄 앱이 뗄 때까지 받는다. 도중에 앱이 바뀌면 새 앱에는 다음 손가락부터 간다 */
+/* 손가락을 댄 앱이 뗄 때까지 받는다. 도중에 앱이 바뀌면 새 앱에는 다음 손가락부터 간다.
+ * 화면이 아직 까맣게 깨어나는 중에 댄 손가락은 버린다. 보이지 않는 아이콘이 눌리면 안 된다 */
 static void touched(int what, int x, int y)
 {
 	static pid_t owner;
 
 	if (what == T_DOWN)
-		owner = front && !screen_off && y >= BAR_H ? front->pid : 0;
+		owner = front && !screen_off && !dark && y >= BAR_H ? front->pid : 0;
 	if (front && owner && front->pid == owner && !screen_off)
 		tell_at(front, EV_TOUCH, what, x, y - BAR_H);
 	if (what == T_UP)
@@ -442,7 +479,7 @@ static int touch_on(void)
 
 	if (touch_boot("/os/touch") && touch_boot("/tmp/touch"))
 		return 0;
-	fprintf(stderr, "터치 켜짐 %lldms(%lldms 걸림)\n", ui_ms(), ui_ms() - t);
+	fprintf(stderr, "터치 켜짐 %lldms(%lldms 걸림, 버튼 뒤 %lldms)\n", ui_ms(), ui_ms() - t, wake_at ? ui_ms() - wake_at : 0);
 	return 1;
 }
 
@@ -628,7 +665,8 @@ int main(void)
 		panel = !lcd_open();
 		speed = !cpu_open();
 		volt = speed && chips && cpu_core_1300();
-		light(1);			/* 화면을 끈 채 다시 떴을 수도 있다 */
+		cpu_up();			/* 화면을 끈 채 다시 떴을 수도 있다 */
+		lit_up(NULL);
 		if (chips && !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
 			pthread_create(&t, NULL, touch_thread, &tp[1]);
 	}
@@ -680,7 +718,10 @@ int main(void)
 	for (int i = 0; i < MAX_APPS; i++)
 		if (apps[i].pid)
 			kill(apps[i].pid, SIGTERM);
-	if (screen_off && !headless)		/* 새 커널은 화면 회로를 켤 줄 모른다(os/kexec.sh) */
-		light(1);
+	lit_wait();
+	if (screen_off && !headless) {		/* 새 커널은 화면 회로를 켤 줄 모른다(os/kexec.sh) */
+		cpu_up();
+		lit_up(NULL);
+	}
 	return 0;
 }

@@ -50,7 +50,7 @@ loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to t
 patched iBSS                       booted in RAM by Trognon and ipwndfu
 ```
 
-Hardware notes are in [docs/hardware.md](docs/hardware.md) (Korean). Code comments are in Korean too.
+Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md) (both Korean). Code comments are in Korean too.
 
 ## Build
 

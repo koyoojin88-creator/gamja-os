@@ -26,7 +26,7 @@
 typedef volatile uint32_t reg;
 static reg *gpio, *spi, *clk;
 static int i2c_lock = -1;
-int t_verbose, t_mode = 0, t_fast = 6, t_slow = 24;	/* 4MHz, 1MHz. 기기에서는 명령도 4MHz 까지 됐다 */
+int t_verbose, t_mode = 0, t_fast = 3, t_slow = 24;	/* 8MHz, 1MHz. 펌웨어는 12MHz 로도 들어갔지만 4ms 밖에 안 줄어 8MHz 로 둔다 */
 #define LOG(...) do { if (t_verbose) printf(__VA_ARGS__); } while (0)
 
 #define PIN(port, n) (8 * 0x##port + (n))
@@ -203,13 +203,15 @@ int touch_power(int on)
 	return touch_pmu_wr(0x50, 0x11) && touch_pmu_wr(0x11, a & ~0x40) ? 0 : -1;
 }
 
-void touch_reset(void)
+static void reset(int low_us, int up_us)
 {
 	pin_out(RST, 0);
-	usleep(200000);
+	usleep(low_us);
 	pin_in(RST);
-	usleep(15000);
+	usleep(up_us);
 }
+
+void touch_reset(void) { reset(200000, 15000); }
 
 /* ---- SPI1 ---- */
 enum { CTRL = 0, CFG = 1, STATUS = 2, SPIN = 3, TXD = 4, RXD = 8, DIV = 12, RXCNT = 13, DELAY = 14, TXCNT = 19 };
@@ -447,15 +449,18 @@ int touch_boot(const char *dir)
 	LOG("펌웨어 %d, 근접 보정 %d, 화면 보정 %d 바이트\n", n, np, nc);
 	if (n < 1000 || np <= 0 || nc <= 0 || touch_power(1))
 		return -1;
-	usleep(20000);
-	for (int i = 0; i < 4 && !ok; i++) {
-		touch_reset();
+	usleep(5000);
+	for (int i = 0; i < 4 && !ok; i++) {	/* 처음에는 짧게 해 보고(iOS 도 1~2ms 다), 안 되면 넉넉히 기다리며 절반 속도로 한다 */
+		if (i)
+			touch_reset();
+		else
+			reset(2000, 2000);
 		LOG("리셋 %d: ATN %d\n", i + 1, !touch_ready());
 		for (int k = 0; k < 8 && touch_ready(); k++)
 			ack(1);
 		for (int k = 0; k < 2 && !ok; k++) {
 			long long a = us();
-			int e = touch_talk(fw, NULL, n, t_fast);
+			int e = touch_talk(fw, NULL, n, i ? t_fast * 2 : t_fast);
 
 			LOG("펌웨어 보냄: %s, %lldms\n", e ? "다 못 보냄" : "됨", (us() - a) / 1000);
 			ok = ack(300) == 0x4BC1;
@@ -483,9 +488,8 @@ int touch_boot(const char *dir)
 	be16(t + 10, sum(t + 2, 8));
 	touch_talk(t, r, 12, t_slow);
 	hex("실행 명령 때 답", r, 12);
-	for (int i = 0, was = -1; i < 400; i++, usleep(100))	/* 40ms */
-		if (touch_ready() != was)
-			LOG("  실행 뒤 %.1fms ATN %d\n", i * 0.1, !(was = touch_ready()));
+	for (int i = 0; i < 400 && (!i || !touch_ready()); i++)	/* 칩이 부를 때까지. 길어야 40ms */
+		usleep(100);
 	for (int i = 0; i < 8; i++) {
 		memset(t, 0, 16); t[0] = 0xE2;
 		if (cmd16(t, r) == 0 && r[0] == 0xE2) {

@@ -130,7 +130,9 @@ int main(void)
 				retry = 15;
 			}
 		}
-		if (beat++ % 5 == 0) {				/* 10초마다 배터리 온도 */
+		if (on != 1)
+			beat = fails = 0;			/* 온도는 충전할 때만 쓴다. 한 번 읽는 데 170번쯤 깨어난다 */
+		else if (beat++ % 5 == 0) {			/* 10초마다 배터리 온도 */
 			Battery b;
 
 			if (battery_read(&b)) {

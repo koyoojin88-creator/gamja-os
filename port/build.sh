@@ -58,10 +58,11 @@ ARCH=arm scripts/kconfig/merge_config.sh -m -O . .config "$P/configs/s5l8920.con
 scripts/config --set-str INITRAMFS_SOURCE "$W/initramfs.list"
 make -s ARCH=arm olddefconfig
 miss=0
-for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL DEVMEM KEXEC; do
+for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL GPIO_S5L8920 KEYBOARD_GPIO INPUT_EVDEV DEVMEM KEXEC; do
 	grep -q "^CONFIG_$s=y" .config || { echo "설정 빠짐: $s"; miss=1; }
 done
 grep -q '^# CONFIG_SMP is not set' .config || { echo "SMP 가 켜져 있음"; miss=1; }
+grep -q '^CONFIG_ARM_VIC_NR=3' .config || { echo "VIC 가 셋이 아님"; miss=1; }
 [ $miss = 0 ] || exit 1
 
 step "5. 커널 빌드"

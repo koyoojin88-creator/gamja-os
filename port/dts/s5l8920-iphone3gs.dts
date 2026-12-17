@@ -2,7 +2,7 @@
 /*
  * Apple iPhone 3GS (iPhone2,1, n88ap), S5L8920 SoC.
  *
- * 최소 장치 트리. CPU·메모리·인터럽트 컨트롤러 셋·타이머·화면 메모리·USB(장치 쪽)만 적는다.
+ * 최소 장치 트리. CPU·메모리·인터럽트 컨트롤러 셋·타이머·화면 메모리·USB(장치 쪽)·핀·버튼만 적는다.
  * 주소 출처: openiBoot plat-s5l8920, Trognon docs/spec/soc-s5l8920.md (기기에서 읽은 값은 Trognon 이 DEVICE 로 표시).
  * 화면은 패치된 iBSS 가 이미 켜 둔 것을 그대로 쓴다(패널 초기화는 하지 않는다).
  */
@@ -58,6 +58,39 @@
 		memory-region = <&framebuffer_mem>;
 	};
 
+	/* 코드는 리눅스의 전원 116, 홈 172, 소리 크게 115, 작게 114. 핀은 포트(16진) x 8 + 핀, iOS 장치 트리의 인터럽트 번호와 같다. */
+	buttons {
+		compatible = "gpio-keys";
+
+		power {
+			label = "power";
+			linux,code = <116>;
+			gpios = <&gpio 0xb7 0>;
+			debounce-interval = <15>;
+		};
+
+		home {
+			label = "home";
+			linux,code = <172>;
+			gpios = <&gpio 0xb6 0>;
+			debounce-interval = <15>;
+		};
+
+		volume-up {
+			label = "volume-up";
+			linux,code = <115>;
+			gpios = <&gpio 0xb0 1>;	/* 1: 누르면 0 */
+			debounce-interval = <15>;
+		};
+
+		volume-down {
+			label = "volume-down";
+			linux,code = <114>;
+			gpios = <&gpio 0xb1 1>;
+			debounce-interval = <15>;
+		};
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -92,6 +125,18 @@
 			reg = <0xbf100000 0x1000>;
 			interrupts = <6>;
 			clock-frequency = <24000000>;
+		};
+
+		/* 핀 값과 핀 인터럽트가 같은 블록에 있다. 94번(VIC2 의 30번) 한 줄로 온다(iOS 장치 트리). */
+		gpio: gpio@83000000 {
+			compatible = "apple,s5l8920-gpio";
+			reg = <0x83000000 0x1000>;
+			interrupt-parent = <&vic2>;
+			interrupts = <30>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
 		};
 
 		/* 주소·인터럽트·게이트 번호(8)는 openiBoot. iBSS 가 VIC0 14번을 켜 둔 것은 Trognon 이 기기에서 읽었다. */

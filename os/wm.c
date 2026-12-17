@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,8 @@ static volatile int screen_off;	/* 터치 스레드도 본다 */
 static char toast[96];
 static long long toast_until;
 static volatile uint32_t *gpio;
+static int keys = -1;	/* 버튼이 눌리면 깨우는 커널 입력 장치. 없으면(옛 커널) 핀을 20ms 마다 본다 */
+static sem_t awake;	/* 화면이 꺼진 동안 터치 스레드가 여기서 잔다 */
 static int chips;	/* 전원 칩과 터치 칩에 말을 걸 수 있다 */
 static int panel;	/* 화면 회로를 끄고 켤 수 있다 */
 static int speed;	/* CPU 속도를 바꿀 수 있다 */
@@ -415,7 +418,8 @@ static void key(int k)
 		wake_at = ui_ms();
 		cpu_up();
 		dark = 1;
-		screen_off = 0;			/* 여기서 터치 스레드도 칩을 켜기 시작한다 */
+		screen_off = 0;
+		sem_post(&awake);		/* 여기서 터치 스레드도 칩을 켜기 시작한다 */
 		tell(front, EV_FOCUS, 1);
 		redraw();
 		if (!(lit_run = !pthread_create(&lit_t, NULL, lit_up, NULL)))
@@ -437,23 +441,41 @@ static void key(int k)
 }
 
 /* 핀은 Trognon 이 기기에서 눌러 찾은 값(포트.핀). 볼륨은 누르면 0, 홈·전원은 누르면 1 이다(2026-12-13 평소 값 확인) */
-static const struct { int pin, key, pressed; const char *name; } BTN[] = {
-	{ 0x16 * 8 + 0, KEY_PREV, 0, "prev" }, { 0x16 * 8 + 1, KEY_NEXT, 0, "next" },
-	{ 0x16 * 8 + 6, KEY_HOME, 1, "home" }, { 0x16 * 8 + 7, KEY_POWER, 1, "power" },
+static const struct { int pin, key, pressed; const char *name; int code; } BTN[] = {	/* code 는 장치 트리에 적은 리눅스 번호 */
+	{ 0x16 * 8 + 0, KEY_PREV, 0, "prev", 115 }, { 0x16 * 8 + 1, KEY_NEXT, 0, "next", 114 },
+	{ 0x16 * 8 + 6, KEY_HOME, 1, "home", 172 }, { 0x16 * 8 + 7, KEY_POWER, 1, "power", 116 },
 };
+static void pressed(int i)
+{
+	fprintf(stderr, "버튼 %s\n", BTN[i].name);
+	key(BTN[i].key);
+}
+
+/* linux/input.h 는 KEY_HOME 같은 이름이 우리 것과 겹쳐서 필요한 것만 적는다 */
+struct input { uint32_t sec, usec; uint16_t type, code; int32_t value; };
+#define GRAB _IOW('E', 0x90, int)	/* 글자 콘솔에는 가지 않게 혼자 받는다 */
+
+static void read_keys(void)
+{
+	struct input e;
+
+	while (read(keys, &e, sizeof(e)) == sizeof(e))
+		for (int i = 0; i < 4; i++)
+			if (e.type == 1 && e.value == 1 && e.code == BTN[i].code)
+				pressed(i);
+}
+
 static void buttons(void)
 {
 	static int held[4], seen[4];
 
-	for (int i = 0; gpio && i < 4; i++) {
+	for (int i = 0; i < 4; i++) {
 		int down = (int)(gpio[BTN[i].pin] & 1) == BTN[i].pressed;
 
 		if (down == seen[i] && down != held[i]) {	/* 두 번 연속 같아야 인정한다 */
 			held[i] = down;
-			if (down) {
-				fprintf(stderr, "버튼 %s\n", BTN[i].name);
-				key(BTN[i].key);
-			}
+			if (down)
+				pressed(i);
 		}
 		seen[i] = down;
 	}
@@ -486,14 +508,17 @@ static int touch_on(void)
 /* 칩을 켜고 손가락 하나를 골라 화면 자리로 바꿔 파이프에 쓴다. 화면이 꺼지면 칩 전원을 끄고, 켜지면 펌웨어부터 다시 넣는다 */
 static void *touch_thread(void *arg)
 {
-	int out = *(int *)arg, id = -1, on, tries = 0;
+	int out = *(int *)arg, id = -1, on = 0, tries = 0;
 	struct ev e = { .type = EV_TOUCH };
 	long long at = 0;
 
-	if (!(on = touch_on())) {
+	while (tries++ < 3 && !(on = touch_on()))	/* 갈아탄 직후의 첫 번은 실패할 때가 있다 */
+		usleep(50000);
+	if (!on) {
 		fprintf(stderr, "터치 없이 간다(펌웨어가 없거나 칩이 답하지 않는다)\n");
 		return NULL;
 	}
+	tries = 0;
 	for (;;) {
 		Finger f[10];
 		int n, i;
@@ -508,7 +533,8 @@ static void *touch_thread(void *arg)
 				fprintf(stderr, "터치 %s\n", touch_power(0) ? "끄지 못함" : "꺼짐");
 			}
 			on = tries = 0;
-			usleep(20000);
+			while (screen_off)
+				sem_wait(&awake);
 			continue;
 		}
 		if (!on) {
@@ -652,12 +678,18 @@ int main(void)
 		fprintf(stderr, "화면을 열지 못함 (%d, %s)\n", r, strerror(errno));
 		return 1;
 	}
+	sem_init(&awake, 0, 0);
 	if (!headless) {
 		int mem = open("/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC);
 		void *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, mem, 0x83000000);
 
+		keys = open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (keys >= 0)
+			ioctl(keys, GRAB, 1);
 		gpio = p == MAP_FAILED ? NULL : p;
-		if (!gpio)
+		if (keys < 0)
+			fprintf(stderr, "버튼 장치가 없어 20ms 마다 본다\n");
+		if (keys < 0 && !gpio)
 			fprintf(stderr, "버튼을 읽지 못함: %s\n", strerror(errno));
 		pthread_t t;
 		if (!(chips = !touch_map()))
@@ -683,15 +715,26 @@ int main(void)
 	}
 	long long bar_at = 0;
 	while (running) {
-		struct pollfd p[MAX_APPS + 2] = { { .fd = cmd, .events = POLLIN } };
+		struct pollfd p[MAX_APPS + 3] = { { .fd = cmd, .events = POLLIN } };
 		struct ev e;
+		long long now = ui_ms(), until = now + 10000;	/* 앱이 죽은 신호를 놓쳐도 이만큼 뒤에는 안다 */
 
+		if (!screen_off && bar_at < until)
+			until = bar_at;
+		if (toast[0] && toast_until + 1 < until)
+			until = toast_until + 1;
+		if (keys < 0 && gpio)
+			until = now + 20;
 		for (int i = 0; i < MAX_APPS; i++)
 			p[i + 1] = (struct pollfd){ .fd = apps[i].pid ? apps[i].msg : -1, .events = POLLIN };
 		p[MAX_APPS + 1] = (struct pollfd){ .fd = tp[0], .events = POLLIN };
-		poll(p, MAX_APPS + 2, 20);	/* 20ms 마다 버튼을 본다 */
+		p[MAX_APPS + 2] = (struct pollfd){ .fd = keys, .events = POLLIN };
+		poll(p, MAX_APPS + 3, until > now ? until - now : 0);
 		reap();
-		buttons();
+		if (keys >= 0)
+			read_keys();
+		else if (gpio)
+			buttons();
 		while (tp[0] >= 0 && read(tp[0], &e, sizeof(e)) == sizeof(e))
 			touched(e.code, e.x, e.y);
 		if (p[0].revents & POLLIN) {

@@ -17,13 +17,13 @@ These screens were captured in a virtual machine. The values on the desk board a
 
 ## What works
 
-As of 2026-12-16. This is an early hobby project and does not replace a daily phone.
+As of 2026-12-17. This is an early hobby project and does not replace a daily phone.
 
 | Feature | State |
 |---|---|
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
-| Power button turning the screen off and on | works. The backlight, the display pipeline and the touch chip are switched off too, and the CPU drops to half speed at a lower voltage. While the cable is unplugged the USB PHY is off and the voltage goes one step lower (battery draw 142 mA → 33 mA) |
+| Power button turning the screen off and on | works. The backlight, the display pipeline and the touch chip are switched off too, and the CPU drops to half speed at a lower voltage. While the cable is unplugged the USB PHY is off and the voltage goes one step lower (battery draw 142 mA → 32 mA) |
 | Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time (with the screen off, 157 mA → 112 mA, before the unused clocks and the display pipeline were turned off) |
 | Clocks of unused blocks (SPI, audio, serial, NAND) | turned off at start, saves 5–6 mA |
 | USB to a computer (serial shell, file push) | works |

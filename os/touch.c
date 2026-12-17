@@ -10,7 +10,7 @@
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
  *
- * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), CPU 전압(0x14, 0x23), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. GPIO 인터럽트 회로(0x39A00000)는 건드리지 않는다.
+ * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), CPU 전압(0x14, 0x23), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. 핀 인터럽트는 커널 드라이버(port/drivers/gpio-s5l8920.c)만 만진다.
  * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
  */
 #include "touch.h"

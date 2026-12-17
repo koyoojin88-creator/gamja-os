@@ -4,7 +4,10 @@ A small operating system for the iPhone 3GS (2009). It ports the Linux kernel to
 a screen manager and apps written from scratch. *Gamja* (감자) is Korean for potato. The first version is
 **Gamja OS 1.0 French Fries**; every version is named after a potato dish.
 
-Write-up: [finding the power that leaked with the screen off](https://koyoojin.pages.dev/posts/screen-off-power), from 157 mA down to 48 mA.
+Write-ups:
+
+- [Two days to Gamja OS on an iPhone 3GS](https://koyoojin.pages.dev/posts/two-days-to-gamja-os), from the first boot to opening an app by touch.
+- [Finding the power that leaked with the screen off](https://koyoojin.pages.dev/posts/screen-off-power), from 157 mA down to 48 mA.
 
 [한국어](README.md)
 

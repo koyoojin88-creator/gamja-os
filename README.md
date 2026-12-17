@@ -3,7 +3,10 @@
 아이폰 3GS(2009)에서 도는 작은 운영체제다. 리눅스 커널을 3GS 의 칩에 맞춰 옮기고, 그 위의 화면 관리자와 앱을 새로 썼다.
 첫 판 이름은 **감자 OS 1.0 프렌치 프라이**다. 판마다 감자 요리 이름을 붙인다.
 
-만든 이야기: [화면을 꺼도 새던 전기를 찾아서](https://koyoojin.pages.dev/posts/screen-off-power). 화면을 끈 전류를 157mA 에서 48mA 로 줄인 과정이다.
+만든 이야기:
+
+- [아이폰 3GS에 감자 OS를 올린 이틀](https://koyoojin.pages.dev/posts/two-days-to-gamja-os). 첫 부팅부터 터치로 앱을 열기까지다.
+- [화면을 꺼도 새던 전기를 찾아서](https://koyoojin.pages.dev/posts/screen-off-power). 화면을 끈 전류를 157mA 에서 48mA 로 줄인 과정이다.
 
 [English](README.en.md)
 

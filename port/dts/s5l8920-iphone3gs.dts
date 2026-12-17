@@ -46,6 +46,11 @@
 			reg = <0x4fd00000 0x300000>;
 			no-map;
 		};
+
+		/* 쉬던 CPU 가 새로 시작하는 자리(주소 0 번으로 비친다). no-map 을 붙이면 첫 2MB 가 통째로 빠지므로 쓰지 않는다. */
+		reset_page: reset@40000000 {
+			reg = <0x40000000 0x1000>;
+		};
 	};
 
 	framebuffer@4fd00000 {
@@ -125,6 +130,13 @@
 			reg = <0xbf100000 0x1000>;
 			interrupts = <6>;
 			clock-frequency = <24000000>;
+		};
+
+		/* 주소 0 번에 비칠 메모리를 고르는 스위치와 CPU 전원 스위치 */
+		cpu-power@bf100000 {
+			compatible = "apple,s5l8920-cpuidle";
+			reg = <0xbf100000 4>, <0xbf100078 4>;
+			memory-region = <&reset_page>;
 		};
 
 		/* 핀 값과 핀 인터럽트가 같은 블록에 있다. 94번(VIC2 의 30번) 한 줄로 온다(iOS 장치 트리). */

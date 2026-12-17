@@ -7,6 +7,7 @@
 - drivers/clocksource/timer-s5l8920.c 와 Kconfig·Makefile 항목(S5L8920_TIMER)
 - drivers/phy/phy-s5l8920-usb.c 와 Kconfig·Makefile 항목(PHY_S5L8920_USB)
 - drivers/gpio/gpio-s5l8920.c 와 Kconfig·Makefile 항목(GPIO_S5L8920)
+- drivers/cpuidle/cpuidle-s5l8920.c 와 Kconfig·Makefile 항목(ARM_S5L8920_CPUIDLE)
 - drivers/usb/dwc2/params.c 에 이 칩의 설정값("apple,s5l8920-otg")
 - arch/arm/mach-s5l8920/Kconfig(ARCH_S5L8920)와 arch/arm/Kconfig 의 source 줄
 끝나면 원본 대비 바뀐 것을 port/patches/ 에 패치로 남긴다(커널 소스가 git 이어야 한다).
@@ -47,6 +48,18 @@ config GPIO_S5L8920
 	select GPIOLIB_IRQCHIP
 	help
 	  GPIO pins and pin interrupts of the Apple S5L8920 SoC (iPhone 3GS).
+
+"""
+
+CPUIDLE_KCONFIG = """
+config ARM_S5L8920_CPUIDLE
+	bool "CPU Idle Driver for the Apple S5L8920"
+	depends on ARCH_S5L8920 && !ARM64
+	select ARM_CPU_SUSPEND
+	select CPU_PM
+	help
+	  Cut the power of the CPU core while idle on the Apple S5L8920
+	  (iPhone 3GS). The L2 cache stays on.
 
 """
 
@@ -135,6 +148,12 @@ edit(K / "drivers/gpio/Kconfig", "config GPIO_S5L8920",
 edit(K / "drivers/gpio/Makefile", "gpio-s5l8920.o",
      lambda s: s.replace("obj-$(CONFIG_GPIO_FTGPIO010)", "obj-$(CONFIG_GPIO_S5L8920)\t\t+= gpio-s5l8920.o\nobj-$(CONFIG_GPIO_FTGPIO010)", 1))
 
+shutil.copy(P / "drivers/cpuidle-s5l8920.c", K / "drivers/cpuidle/cpuidle-s5l8920.c")
+edit(K / "drivers/cpuidle/Kconfig.arm", "config ARM_S5L8920_CPUIDLE",
+     lambda s: s.replace("config ARM_ZYNQ_CPUIDLE\n", CPUIDLE_KCONFIG.lstrip("\n") + "config ARM_ZYNQ_CPUIDLE\n", 1))
+edit(K / "drivers/cpuidle/Makefile", "cpuidle-s5l8920.o",
+     lambda s: s.replace("obj-$(CONFIG_ARM_ZYNQ_CPUIDLE)", "obj-$(CONFIG_ARM_S5L8920_CPUIDLE)\t+= cpuidle-s5l8920.o\nobj-$(CONFIG_ARM_ZYNQ_CPUIDLE)", 1))
+
 edit(K / "drivers/usb/dwc2/params.c", "dwc2_set_s5l8920_params",
      lambda s: s.replace("const struct of_device_id dwc2_of_match_table[] = {\n",
                          DWC2_PARAMS + "const struct of_device_id dwc2_of_match_table[] = {\n"
@@ -161,6 +180,7 @@ edit(K / "drivers/usb/dwc2/gadget.c", "the PHY goes off next",
                          "\thsotg->driver = NULL;\n", 1))
 for f, marker in [("drivers/usb/dwc2/gadget.c", "if (s5l_rearm)"), ("drivers/usb/dwc2/gadget.c", "the PHY goes off next"), ("drivers/phy/Kconfig", "PHY_S5L8920_USB"), ("drivers/phy/Makefile", "phy-s5l8920-usb.o"),
                   ("drivers/gpio/Kconfig", "GPIO_S5L8920"), ("drivers/gpio/Makefile", "gpio-s5l8920.o"),
+                  ("drivers/cpuidle/Kconfig.arm", "ARM_S5L8920_CPUIDLE"), ("drivers/cpuidle/Makefile", "cpuidle-s5l8920.o"),
                   ("drivers/usb/dwc2/params.c", "apple,s5l8920-otg")]:
     if marker not in (K / f).read_text():
         sys.exit(f"{f} 에 붙일 자리를 못 찾음")
@@ -174,7 +194,7 @@ edit(K / "arch/arm/Kconfig", 'source "arch/arm/mach-s5l8920/Kconfig"',
      if anchor in s else sys.exit("arch/arm/Kconfig 에 붙일 자리를 못 찾음"))
 
 subprocess.run(["git", "add", "-N", "drivers/clocksource/timer-s5l8920.c", "arch/arm/mach-s5l8920/Kconfig",
-                "drivers/phy/phy-s5l8920-usb.c", "drivers/gpio/gpio-s5l8920.c"],
+                "drivers/phy/phy-s5l8920-usb.c", "drivers/gpio/gpio-s5l8920.c", "drivers/cpuidle/cpuidle-s5l8920.c"],
                cwd=K, check=True)
 diff = subprocess.run(["git", "diff"], cwd=K, check=True, capture_output=True, text=True).stdout
 (P / "patches").mkdir(exist_ok=True)

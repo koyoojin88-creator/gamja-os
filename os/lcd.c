@@ -8,7 +8,7 @@
  * 값은 이 폰의 iBSS 가 켜 둔 상태에서 읽은 것이다(2026-12-15). 크기나 패널이 다르면 끄지 않는다.
  *
  * 끄기: 패널 화면 끔(28) → 잠자기(10) → 0.13초 → MIPI 빠른 전송 끔 → MIPI 재우기 → 패널 리셋 → CLCD 멈춤 → 클럭 끔
- * 켜기: 클럭 → MIPI 깨우기 → 리셋 풀기 → 패널 깨우기(11) → 0.14초 → 빠른 전송 → CLCD → 화면 켬(29)
+ * 켜기: 클럭 → (깊은 잠 뒤면 CLCD 값 다시 쓰기) → MIPI 깨우기 → 리셋 풀기 → 패널 깨우기(11) → 0.14초 → 빠른 전송 → CLCD → 화면 켬(29)
  */
 #include "lcd.h"
 #include <fcntl.h>
@@ -22,7 +22,7 @@ const char *lcd_why = "";
 
 enum { STATUS = 0, SWRST = 1, CLKCTRL = 2, CONFIG = 4, ESCMODE = 5, MDRESOL = 6, INTSRC = 11,
        PKTHDR = 13, RXFIFO = 15, FIFOTHLD = 16, FIFOCTRL = 17, PLLCTRL = 19, PLLTMR = 20, PHY0 = 21, PHY1 = 22 };
-enum { RST = 5 * 8, G_DSI = 0x19, G_CLCD1 = 0x1B, G_CLCD2 = 0x2B, VID = 0x1B10 / 4 };
+enum { RST = 5 * 8, G_DSI = 0x19, G_CLCD1 = 0x1B, G_CLCD2 = 0x2B, G_CLCD0 = 0x2F, VID = 0x1B10 / 4 };
 #define CFG   0x07807003u	/* 선 하나, 화면 모드 */
 #define CLKS  0x11180004u	/* 빠른 전송(비트 31)을 뺀 값 */
 #define PLL   0x06831572u
@@ -213,6 +213,38 @@ int lcd_off(void)
 	return bad ? -1 : 0;
 }
 
+/*
+ * 깊은 잠에서는 화면 회로의 전원도 끊겨 CLCD 의 크기·주소·시간 값이 지워진다. 깨어날 때 도는 LLB 는 화면을 초기화하지 않는다.
+ * 순서는 iBEC 6.1.6 의 화면 초기화를 읽었고, 값은 이 폰의 iBSS 가 켜 둔 상태에서 읽은 것이다(2026-12-15).
+ * 감마표는 iBEC 처럼 곧은 값(0, 0, 4, 8 … 1020)을 쓴다. iBSS 가 패널에 맞춘 표를 쓰는지는 확인하지 않았다.
+ */
+static int clcd_init(void)
+{
+	static const uint32_t set[][2] = {
+		{ 0x0000, 0x20084 }, { 0x0300, 0x80000001 }, { 0x1B10, 0 }, { 0x1B14, 0 },
+		{ 0x1B1C, 0x00050507 }, { 0x1B20, 0x000B0B0F }, { 0x1B24, 0x013F01DF },		/* 세로·가로 여백과 동기, 320×480 */
+		{ 0x0020, 0x00200700 }, { 0x0024, 0x4FD00000 }, { 0x0028, 0x140 }, { 0x002C, 0 },	/* 화소 형식, 화면 메모리, 한 줄 */
+		{ 0x0030, 0x014001E0 }, { 0x0038, 0 }, { 0x003C, 0 }, { 0x0034, 0 },
+		{ 0x0004, 0x10 }, { 0x0010, 0x80 },						/* 창 하나를 연다 */
+	};
+	int bad;
+
+	clcd[0] = 0x100;
+	bad = until(&clcd[0], 0x100, 0, "CLCD 리셋");
+	usleep(1);
+	for (unsigned i = 0; i < sizeof(set) / sizeof(set[0]); i++)
+		clcd[set[i][0] / 4] = set[i][1];
+	for (int w = 4; w <= 6; w++) {			/* 빨강·초록·파랑. 이웃한 두 값을 한 낱말에 담는다 */
+		clcd[0x408 / 4] = 0x10000 | w << 12;
+		for (int i = 0; i < 256; i++)
+			clcd[0x40C / 4] = 1u << 31 | (i ? (i - 1) * 4 : 0) << 10 | i * 4;
+		clcd[0x408 / 4] = 0;
+	}
+	clcd[0x400 / 4] = 1;
+	clcd[0x1B38 / 4] = 0x80;
+	return bad;
+}
+
 int lcd_on(void)
 {
 	int bad;
@@ -222,12 +254,14 @@ int lcd_on(void)
 	if (lcd_is_on())
 		return 0;
 	lcd_why = "";
+	*gate(G_CLCD0) |= 15;			/* 보통은 iBSS 가 켜 둔 채다. 깊은 잠 뒤에는 꺼져 있다 */
 	*gate(G_CLCD2) |= 15;
 	*gate(G_CLCD1) |= 15;
 	*gate(G_DSI) |= 15;
 	gpio[RST] = 0x212;
+	bad = clcd[0x24 / 4] ? 0 : clcd_init();
 	usleep(10000);
-	bad = dsi_up();
+	bad |= dsi_up();
 	gpio[RST] = 0x213;
 	usleep(7000);
 	bad |= lcd_cmd(0x11);

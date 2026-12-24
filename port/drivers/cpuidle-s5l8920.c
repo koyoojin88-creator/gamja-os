@@ -40,6 +40,7 @@
 #include <asm/proc-fns.h>
 #include <asm/sections.h>
 #include <asm/suspend.h>
+#include <asm/mach/time.h>
 #include <asm/system_misc.h>
 
 #define REMAP_MASK	0x3
@@ -329,6 +330,9 @@ static void hib_gate_restore(bool fake)
 static const u8 hib_reg[] = { 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x10, 0x12, 0x13, 0x16, 0x24,
 			      0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x6f };
 static int hib_old[ARRAY_SIZE(hib_reg)];
+static u32 hib_say;		/* 1 이면 단계마다 뒷불을 번쩍인다(시험). 18초쯤 더 걸린다 */
+static u32 hib_check;		/* 1 이면 잠 앞뒤로 메모리를 견준다(시험) */
+static u32 hib_t[4];		/* 24MHz 카운터: 잠들기 직전, 커널로 돌아온 때, 인터럽트를 켠 때, 프로그램을 녹인 뒤 */
 static u8 hib_gpio_q[8];		/* 잠든 동안의 전원 칩 GPIO 0x50~0x57 */
 static bool hib_rev4;
 
@@ -406,6 +410,32 @@ static int pmu_wr(int r, int v)
 	hib_wait(200 * TICK_US);
 	return ok;
 }
+
+/*
+ * 전원 칩의 시계: 0x4c~0x4f 가 1초에 하나씩 오르는 32비트 수다(iOS 의 AppleD1755PMURTC 가 읽는 자리). 잠든 동안에도 가므로
+ * 커널이 잠 앞뒤로 읽어 잔 시간을 시각에 더한다. 읽기만 한다. 읽는 사이에 올라갔을 수 있어 첫 칸을 다시 읽어 견준다.
+ */
+static void s5l_persistent_clock(struct timespec64 *ts)
+{
+	ts->tv_sec = 0;
+	ts->tv_nsec = 0;
+	if (!hib_pmgr)
+		return;
+	for (int n = 0; n < 4; n++) {
+		int a = pmu_rd(0x4c), b = pmu_rd(0x4d), c = pmu_rd(0x4e), d = pmu_rd(0x4f);
+
+		if (a < 0 || b < 0 || c < 0 || d < 0 || pmu_rd(0x4c) != a)
+			continue;
+		ts->tv_sec = (u32)d << 24 | c << 16 | b << 8 | a;
+		return;
+	}
+}
+
+static int __init s5l_clock_init(void)
+{
+	return register_persistent_clock(s5l_persistent_clock);
+}
+arch_initcall(s5l_clock_init);
 
 /*
  * 메모리를 자가 갱신에 직접 넣는다. 제어기가 ARM PL340 과 같다고 보고 쓴다: +0 상태(1 돎, 2 멈춤, 3 잠), +4 명령(3 멈춤, 1 잠, 2 깨움, 0 돎).
@@ -594,6 +624,8 @@ undo:
 static void hib_flash_ms(unsigned int on_ms)
 {
 	hib_cp++;
+	if (!hib_say)
+		return;
 	if (hib_bright >= 0)
 		pmu_wr(0x25, hib_bright);	/* 깨어난 뒤 LLB 가 밝기를 바꿨을 수 있어 잠들기 전 값으로 */
 	pmu_wr(0x26, 5);
@@ -775,6 +807,7 @@ static int mem_show(struct seq_file *m, void *v)
 DEFINE_SHOW_ATTRIBUTE(mem);
 
 /* 깨어난 직후 CPU 스위치(0xBF100078). LLB 가 '쉬면 전원 끊기'를 켜 두면 첫 WFI 에서 CPU 가 꺼진다 */
+static int hib_light;	/* 잠들기 전 뒷불(0x26) */
 static u32 hib_cpu_old, hib_cpu_new, hib_poll, hib_cpufix;	/* cpufix 0 그대로, 1 CPU_OFF 만 내림, 2 옛 값 통째로 */
 
 static int s5l_suspend_enter(suspend_state_t state)
@@ -789,6 +822,7 @@ static int s5l_suspend_enter(suspend_state_t state)
 	r07 = pmu_rd(0x07);
 	rev = pmu_rd(0x00);
 	hib_bright = pmu_rd(0x25);
+	hib_light = pmu_rd(0x26);
 	if (r07 < 0 || rev < 0)
 		return -EIO;
 	hib_rev4 = (rev & 0xf) == 4;
@@ -816,15 +850,18 @@ static int s5l_suspend_enter(suspend_state_t state)
 		hib_pm_old[i] = readl(hib_pmgr + 4 * i);
 
 	/* 0: 잠 직전. 짧게 한 번(0.15초). 이것이 보이면 커널이 장치들을 재우고 여기까지 왔다 */
-	if (hib_bright >= 0)
-		pmu_wr(0x25, hib_bright);
-	pmu_wr(0x26, 5);
-	hib_wait(150 * 1000 * TICK_US);
-	pmu_wr(0x26, 4);
-	hib_wait(600 * 1000 * TICK_US);
+	if (hib_say) {
+		pmu_wr(0x26, 5);
+		hib_wait(150 * 1000 * TICK_US);
+		pmu_wr(0x26, 4);
+		hib_wait(600 * 1000 * TICK_US);
+	}
 
-	hib_mem_before();
+	if (hib_check)
+		hib_mem_before();
+	hib_t[0] = readl(hib_tick);
 	r = cpu_suspend(0, s5l_hib);
+	hib_t[1] = readl(hib_tick);
 
 	if (!r) {
 		/* 무엇보다 먼저: LLB 가 남긴 클럭 블록을 떠 두고, 클럭 스위치를 잠들기 전으로 */
@@ -839,7 +876,8 @@ static int s5l_suspend_enter(suspend_state_t state)
 	} else if (hib_dry && hib_gates) {
 		hib_gate_restore(true);
 	}
-	hib_mem_after();
+	if (hib_check)
+		hib_mem_after();
 	if (r) {
 		hib_abort++;
 	} else {
@@ -848,6 +886,10 @@ static int s5l_suspend_enter(suspend_state_t state)
 	}
 	for (i = 0; i < ARRAY_SIZE(hib_reg); i++)
 		pmu_wr(hib_reg[i], hib_old[i]);
+	if (hib_bright >= 0)		/* 밝기와 뒷불은 LLB 가 바꿨을 수 있다 */
+		pmu_wr(0x25, hib_bright);
+	if (hib_light == 4 || hib_light == 5)
+		pmu_wr(0x26, hib_light);
 	memset(page + 0x80, 0, 0x20);
 	/* 1: cpu_suspend 에서 돌아와 전원 칩 값을 되돌림. CPU 스위치가 바뀌어 있었으면 2초 */
 	hib_flash_ms(!r && hib_cpu_new != hib_cpu_old ? 2000 : 400);
@@ -859,7 +901,8 @@ static void s5l_suspend_wake(void)
 {
 	unsigned long j = jiffies;
 
-	if (!hib_cp)
+	hib_t[2] = readl(hib_tick);
+	if (!hib_cp || !hib_say)
 		return;
 	hib_wait(200 * 1000 * TICK_US);
 	hib_jiffies = jiffies - j;
@@ -960,7 +1003,7 @@ static void hib_watch_fn(struct timer_list *t)
 void pm_debug_mark(int n);
 void pm_debug_mark(int n)
 {
-	if (n == 10 && hib_cp)
+	if (n == 10 && hib_cp && hib_say)
 		mod_timer(&hib_watch, jiffies + 3 * HZ);	/* v38 과 같게. 깨어나는 것을 본 판이 이것뿐이다 */
 	if (n == 11)
 		timer_delete(&hib_watch);
@@ -999,7 +1042,8 @@ static void s5l_suspend_finish(void)
 static int s5l_pm_notify(struct notifier_block *nb, unsigned long ev, void *p)
 {
 	if (ev == PM_SUSPEND_PREPARE) {
-		hib_copy_get();
+		if (hib_check)
+			hib_copy_get();
 		hib_cp = 0;
 		hib_devn = 0;
 		hib_cur = -1;
@@ -1009,6 +1053,7 @@ static int s5l_pm_notify(struct notifier_block *nb, unsigned long ev, void *p)
 	} else if (ev == PM_POST_SUSPEND) {
 		int i;
 
+		hib_t[3] = readl(hib_tick);
 		hib_rec = false;
 		hib_copy_put();
 		pr_info("s5l hib: post j=%lu cp %u devn %d watch %u bad %u\n", jiffies, hib_cp, hib_devn, hib_watch_n, hib_nbad);
@@ -1055,6 +1100,7 @@ static int hib_show(struct seq_file *m, void *v)
 	seq_printf(m, "marker %s tries %u woke %u abort %u woke_6f %d dry %u cp %u jiffies %d\n",
 		   hib_have_marker ? "set" : "none", hib_tries, hib_woke, hib_abort, hib_woke_6f,
 		   hib_dry, hib_cp, hib_jiffies);
+	seq_printf(m, "us before %u back %u irq %u thawed %u\n", hib_t[0] / 24, hib_t[1] / 24, hib_t[2] / 24, hib_t[3] / 24);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(hib);
@@ -1089,6 +1135,8 @@ static int s5l_hib_probe(struct dentry *dir)
 	debugfs_create_file("hib", 0400, dir, NULL, &hib_fops);
 	debugfs_create_u32("dry", 0600, dir, &hib_dry);
 	debugfs_create_file("pmgr", 0400, dir, NULL, &pmgr_fops);
+	debugfs_create_u32("flash", 0600, dir, &hib_say);
+	debugfs_create_u32("check", 0600, dir, &hib_check);
 	debugfs_create_u32("gates", 0600, dir, &hib_gates);
 	debugfs_create_u32("sr", 0600, dir, &hib_sr);
 	debugfs_create_u32("sr_us", 0600, dir, &hib_sr_us);

@@ -148,6 +148,20 @@ static int core_take(void)
 }
 static void core_give(int fd) { flock(fd, LOCK_UN); pthread_mutex_unlock(&core_turn); }
 
+/* 얼려지는 프로그램이 전원 칩과 말하던 중에 멈추지 않게, 잠들기 전에 둘 다 쥔다. 쥔 동안 이 파일의 다른 함수를 부르면 멈춘다 */
+void touch_hold(int on)
+{
+	static int fd;
+
+	if (on) {
+		fd = core_take();
+		i2c_take();
+	} else {
+		i2c_give();
+		core_give(fd);
+	}
+}
+
 static int core_set(int v, int want)
 {
 	int s = touch_pmu(0x23);
@@ -176,6 +190,8 @@ int touch_core(int low)
 	return r;
 }
 
+int touch_half(void) { return clk[1] == 0x00669603; }
+
 /* 가장 낮은 단계는 칩마다 달라서 새긴 값으로 셈한다(iBEC 6.1.6: 975 + 25 × 아래 세 비트). iOS 는 USB 신호 회로나 카메라 회로가
  * 켜져 있으면 이 단계를 쓰지 않는다. 카메라는 감자 OS 가 켜지 않으니 보지 않는다 */
 int touch_rest(int on)
@@ -190,7 +206,7 @@ int touch_rest(int on)
 		if (a != MAP_FAILED && b != MAP_FAILED)
 			fuse = a, phy = b;
 	}
-	if (on && (!phy || clk[1] != 0x00669603 || (clk[0x98 / 4] & 0xF) != 0xF || phy[0] != 0x19))	/* 절반 속도, USB 클럭 켜짐, 신호 회로 꺼짐 */
+	if (on && (!phy || !touch_half() || (clk[0x98 / 4] & 0xF) != 0xF || phy[0] != 0x19))	/* 절반 속도, USB 클럭 켜짐, 신호 회로 꺼짐 */
 		return -1;
 	fd = core_take();
 	v = touch_pmu(0x14);

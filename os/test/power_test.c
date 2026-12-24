@@ -16,7 +16,7 @@ static void harvest(void);
 #undef fopen
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
-static int pulled, blind, rest, early;
+static int pulled, blind, rest, early, looked, hasty;
 static char wrote[32];
 static int state = BAT_CHARGING, mah = 900, restarts, works = 1, charger, supply = 450, raises;
 
@@ -27,6 +27,7 @@ char battery_steps[96];
 int battery_set_limit(int ma) { raises += ma > 100; limit_ma = ma < supply ? ma : supply; return limit_ma; }
 int battery_charger(void) { blind |= pulled; return charger; }	/* USB 를 끈 채 물으면 안 된다 */
 int touch_rest(int on) { harvest(); if (on && !pulled) early = 1; rest = on; return 0; }	/* USB 를 끈 뒤에만 낮춰야 한다 */
+int touch_half(void) { looked = 1; return 0; }
 int touch_modem_off(void) { return 0; }
 int touch_clocks_off(void) { return 0; }
 int battery_resume(void) { return 0; }
@@ -39,7 +40,7 @@ static void harvest(void)
 	if (!strncmp(wrote, "disc", 4))
 		pulled = 1, resets++;
 	else if (!strncmp(wrote, "conn", 4))
-		early |= rest, pulled = 0;		/* 전압을 올린 뒤에만 켜야 한다 */
+		early |= rest, hasty |= !looked, pulled = looked = 0;	/* 전압을 올리고 속도를 본 뒤에만 켜야 한다 */
 	wrote[0] = 0;
 }
 
@@ -134,6 +135,7 @@ int main(void)
 	usb("돌보기가 끝남", 0);
 	printf("USB 를 끈 채 충전기를 가린 적 %s\n", blind ? "있음 틀림" : "없음 맞음");
 	printf("USB 가 켜진 채 전압이 가장 낮았던 적 %s\n", early ? "있음 틀림" : "없음 맞음");
-	bad |= blind || early;
+	printf("속도를 보지 않고 USB 를 켠 적 %s\n", hasty ? "있음 틀림" : "없음 맞음");
+	bad |= blind || early || hasty;
 	return bad;
 }

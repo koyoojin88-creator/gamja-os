@@ -2,6 +2,7 @@
 /*
  * 전원 돌보기. 화면 관리자와 따로 돌며 2초마다 본다(os/run 이 띄운다).
  *
+ * 0) 케이블이 꽂혔는지 화면 관리자에 알린다. CPU 가 절반 속도이면 컴퓨터가 폰을 알아보지 못해서, 속도가 오른 뒤에만 USB 를 켠다.
  * 1) 케이블을 뽑으면 USB 연결을 끊고(커널이 신호 회로를 꺼서 11mA 가 준다), 꽂으면 다시 붙인다.
  *    화면까지 꺼져 있으면 CPU 전압을 가장 낮은 단계로 내린다(3mA). USB 신호 회로를 켜기 전에 꼭 되돌린다.
  *    꽂혀 있는데 6초 동안 컴퓨터가 폰을 받아들이지 않으면 벽 충전기인지 보고, 아니면 연결을 껐다 켠다.
@@ -14,6 +15,7 @@
  */
 #include "battery.h"
 #include "touch.h"
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +45,29 @@ static void put(const char *v)
 		fputs(v, f);
 		fclose(f);
 	}
+}
+
+/* 속도는 화면 관리자가 쥐고 있으니 케이블이 어떤지 알려 준다. 꽂혀 있으면 화면이 꺼져도 보통 속도로 둔다 */
+static void cable(int on)
+{
+	int fd = open("/tmp/wm.cmd", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	if (write(fd, on ? "cable on\n" : "cable off\n", on ? 9 : 10) < 0)
+		say("화면 관리자에 알리지 못했다\n");
+	close(fd);
+}
+
+/* CPU 가 절반 속도이면 컴퓨터가 폰을 알아보지 못한다(2026-12-25, 보통 속도 2/2, 절반 속도 0/2). 올라간 것을 보고 붙인다 */
+static void join(void)
+{
+	cable(1);
+	for (int i = 0; i < 20 && touch_half(); i++)
+		usleep(50000);
+	if (touch_half())
+		say("CPU 가 절반 속도인 채 USB 를 켠다\n");
+	put("connect");
 }
 
 /* 컴퓨터가 폰을 받아들였나. suspended 는 붙은 채 쉬는 것이라 다시 붙이지 않는다 */
@@ -83,6 +108,7 @@ int main(void)
 		if (gone == 2) {				/* 한 번 잘못 읽은 것에 끊지 않는다 */
 			say("케이블이 빠져 USB 를 끈다\n");
 			put("disconnect");
+			cable(0);
 			off = 1;
 		} else if (on == 1 && off) {			/* 벽 충전기를 가릴 때도 신호 회로가 있어야 한다 */
 			if (touch_rest(0)) {			/* 전압을 올린 뒤에만 켠다 */
@@ -91,7 +117,7 @@ int main(void)
 				continue;
 			}
 			say("케이블이 꽂혀 USB 를 켠다\n");
-			put("connect");
+			join();
 			off = 0;
 		}
 		if (off && on != 1)
@@ -124,7 +150,7 @@ int main(void)
 					say("USB 를 다시 붙인다\n");
 					put("disconnect");
 					sleep(1);
-					put("connect");
+					join();
 				}
 				waited = 0;
 				retry = 15;
@@ -175,7 +201,7 @@ int main(void)
 	}
 	touch_rest(0);
 	if (off)
-		put("connect");
+		join();
 	battery_set_limit(100);					/* 돌보는 프로그램이 없으면 낮춰 둔다 */
 	return 0;
 }

@@ -4,12 +4,16 @@
  *
  * 터치: 앞에 있는 앱에 그대로 넘긴다. 칩을 켜고 읽는 일은 따로 도는 스레드가 한다(touch.c).
  * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불, 화면 회로, 터치 칩까지).
- * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit.
+ * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
+ *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
+ *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 기본은 off), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
 #include "ui.h"
+#include "battery.h"
 #include "cpu.h"
 #include "lcd.h"
+#include "sleep.h"
 #include "touch.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -52,6 +56,7 @@ static int chips;	/* 전원 칩과 터치 칩에 말을 걸 수 있다 */
 static int panel;	/* 화면 회로를 끄고 켤 수 있다 */
 static int speed;	/* CPU 속도를 바꿀 수 있다 */
 static int volt;	/* CPU 전압도 바꿀 수 있다 */
+static int cabled = 1;	/* 케이블이 꽂혀 있다. 절반 속도에서는 컴퓨터가 폰을 알아보지 못한다(power.c) */
 
 /* ---- 화면(DRM) ---- */
 static int io(unsigned long req, void *arg)
@@ -382,6 +387,12 @@ static void cpu_up(void)
 			fprintf(stderr, "CPU 속도를 되돌리지 못함\n");
 }
 
+static void cpu_down(void)	/* 화면이 도는 동안에는 낮추지 않는다 */
+{
+	if (speed && panel && !cabled && screen_off && !lcd_is_on() && (cpu_slow(1) || (volt && touch_core(1))))
+		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
+}
+
 static void *lit_up(void *arg)
 {
 	(void)arg;
@@ -409,8 +420,8 @@ static void light_off(void)
 		fprintf(stderr, "화면 불을 끄지 못함\n");
 	if (panel && lcd_off())
 		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
-	else if (speed && panel && (cpu_slow(1) || (volt && touch_core(1))))	/* 화면이 도는 동안에는 낮추지 않는다 */
-		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
+	else
+		cpu_down();
 }
 
 /* 화면을 켠 채 깊은 잠에 들었다 깨면 화면 회로와 터치 칩이 꺼져 있다. 켜 둔 줄 아는데 꺼져 있으면 잤다 깬 것으로 보고 다시 켠다 */
@@ -461,8 +472,11 @@ static const struct { int pin, key, pressed; const char *name; int code; } BTN[]
 	{ 0x16 * 8 + 0, KEY_PREV, 0, "prev", 115 }, { 0x16 * 8 + 1, KEY_NEXT, 0, "next", 114 },
 	{ 0x16 * 8 + 6, KEY_HOME, 1, "home", 172 }, { 0x16 * 8 + 7, KEY_POWER, 1, "power", 116 },
 };
+static long long deaf;	/* 이때까지 눌린 버튼은 버린다. 깨우느라 누른 버튼이 화면을 도로 끄면 안 된다 */
 static void pressed(int i)
 {
+	if (ui_ms() < deaf)
+		return;
 	fprintf(stderr, "버튼 %s\n", BTN[i].name);
 	key(BTN[i].key);
 }
@@ -495,6 +509,55 @@ static void buttons(void)
 		}
 		seen[i] = down;
 	}
+}
+
+/* ---- 깊은 잠 ----
+ * 화면이 꺼지고 케이블이 빠진 것을 5초 간격으로 두 번 보면 잠든다. 그사이 전원 돌보기가 USB 를 끊는다.
+ * 버튼으로 깨면 화면을 켜고, 케이블이 꽂혀 깼으면 화면은 끈 채 둔다. 잠들지 못하면 화면을 다시 켤 때까지 그만둔다 */
+enum { DEEP_GAP = 5000 };
+static int deep_on, deep_gone;
+static long long deep_at;	/* 다음에 볼 때. 0 이면 보지 않는다 */
+
+static void deep(int try)
+{
+	double s = 0;
+	int r;
+
+	lit_wait();
+	cpu_up();
+	r = cpu_is_slow() ? -1 : deep_sleep(&s);
+	cabled = battery_power() == 1;
+	fprintf(stderr, r ? "깊은 잠에 들지 못함(%d)\n" : "깊은 잠에서 깨어남\n", r);
+	if (!r)
+		fprintf(stderr, "잔 시간 %.0f초, 깨운 것 %s\n", s, cabled && !try ? "케이블" : "버튼");
+	deep_gone = 0;
+	deep_at = r ? 0 : ui_ms() + DEEP_GAP;
+	if (try || (!r && !cabled)) {
+		deaf = ui_ms() + 700;
+		key(KEY_POWER);
+	} else {
+		cpu_down();
+	}
+}
+
+static void deep_check(void)
+{
+	if (!screen_off) {
+		deep_at = deep_gone = 0;
+		if (deep_on)
+			deep_at = -1;		/* 꺼지면 그때부터 센다 */
+		return;
+	}
+	if (!deep_on || !deep_at)
+		return;
+	if (deep_at < 0)
+		deep_at = ui_ms() + DEEP_GAP;
+	if (ui_ms() < deep_at)
+		return;
+	deep_at = ui_ms() + DEEP_GAP;
+	deep_gone = battery_power() == 0 ? deep_gone + 1 : 0;	/* 못 읽었으면(-1) 처음부터 */
+	if (deep_gone >= 2)
+		deep(0);
 }
 
 /* 손가락을 댄 앱이 뗄 때까지 받는다. 도중에 앱이 바뀌면 새 앱에는 다음 손가락부터 간다.
@@ -626,6 +689,23 @@ static void command(char *s)
 			touched(w[0] == 'd' ? T_DOWN : w[0] == 'm' ? T_MOVE : T_UP, x, y);
 	} else if (!strncmp(s, "shot ", 5)) {
 		shot(s + 5);
+	} else if (!strcmp(s, "cable on")) {
+		cabled = 1;
+		cpu_up();
+	} else if (!strcmp(s, "cable off")) {
+		cabled = 0;
+		cpu_down();
+	} else if (!strcmp(s, "deep on")) {
+		deep_on = chips && panel && speed && volt && keys >= 0 && deep_ready();
+		deep_at = -deep_on;
+		fprintf(stderr, "깊은 잠 %s\n", deep_on ? "켬" : "켤 수 없음");
+	} else if (!strcmp(s, "deep off")) {
+		deep_on = 0;
+	} else if (!strcmp(s, "deep try")) {
+		if (screen_off && chips && panel && speed && volt && deep_ready())
+			deep(1);
+		else
+			fprintf(stderr, "깊은 잠을 해 볼 수 없음\n");
 	} else if (!strcmp(s, "quit")) {
 		running = 0;
 	}
@@ -714,6 +794,7 @@ int main(void)
 		panel = !lcd_open();
 		speed = !cpu_open();
 		volt = speed && chips && cpu_core_1300();
+		cabled = !chips || battery_power() != 0;
 		cpu_up();			/* 화면을 끈 채 다시 떴을 수도 있다 */
 		lit_up(NULL);
 		if (chips && !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
@@ -738,6 +819,8 @@ int main(void)
 
 		if (!screen_off && bar_at < until)
 			until = bar_at;
+		if (screen_off && deep_on && deep_at > 0 && deep_at < until)
+			until = deep_at;
 		if (toast[0] && toast_until + 1 < until)
 			until = toast_until + 1;
 		if (keys < 0 && gpio)
@@ -766,6 +849,7 @@ int main(void)
 		for (int i = 0; i < MAX_APPS; i++)
 			if (apps[i].pid)
 				pump(&apps[i]);
+		deep_check();
 		if (toast[0] && ui_ms() > toast_until) {
 			toast[0] = 0;
 			redraw();

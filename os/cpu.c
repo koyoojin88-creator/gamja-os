@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * 화면을 끈 동안 CPU(600MHz)와 거기서 갈라지는 메모리·버스 클럭을 절반으로 낮춘다.
+ * 화면을 끄고 케이블이 빠진 동안 CPU(600MHz)와 거기서 갈라지는 메모리·버스 클럭을 절반으로 낮춘다.
  *
  * 레지스터를 고르고 무엇을 같이 바꿔야 하는지는 iOS 6.1.6 의 AppleS5L8920XPerformanceController 를 읽고 알았다.
  *  - 0xBF100004 (PLL0), 0xBF10000C (PLL2): 비트 1~3 이 마지막에 2 로 나누는 횟수다. 둘 다 하나 올린다.

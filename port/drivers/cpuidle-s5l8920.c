@@ -474,7 +474,7 @@ asm(
 "	.align	6\n"
 "	.popsection\n");
 static u32 hib_sr_us = 100, hib_sr_res;	/* dry 3 에서 재울 시간, 돌아온 값 */
-static u32 hib_sr;	/* 1 이면 전원 칩에 잠을 시킨 바로 뒤 메모리를 직접 재운다 */
+static u32 hib_sr = 1;	/* 전원 칩에 잠을 시킨 바로 뒤 메모리를 직접 재운다. 0 이면 iOS 순서만 쓰는데, 그때는 메모리가 상했다 */
 
 /*
  * cpu_suspend 가 CPU 상태를 메모리에 적은 뒤 부른다. 인터럽트는 막혀 있다. 돌아오지 않으면 성공이다.

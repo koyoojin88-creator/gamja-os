@@ -31,6 +31,7 @@ struct s5l_usbphy {
 	struct device *dev;
 	void __iomem *base;
 	void __iomem *gate;
+	bool lost;	/* 깊은 잠으로 전원이 끊겼다. 레지스터 값을 믿지 않는다 */
 };
 
 static void s5l_usbphy_show(struct s5l_usbphy *p, const char *when)
@@ -88,8 +89,11 @@ static int s5l_usbphy_power_on(struct phy *phy)
 {
 	struct s5l_usbphy *p = phy_get_drvdata(phy);
 
-	if (readl(p->base + PHY_PWR) == PWR_ON)
+	if (p->lost)
+		s5l_usbphy_show(p, "lost");
+	else if (readl(p->base + PHY_PWR) == PWR_ON)
 		return 0;
+	p->lost = false;
 	writel(0xf, p->base + PHY_PWR);
 	writel(1, p->base + PHY_CLK);
 	writel(TUNE, p->base + PHY_UNK44);
@@ -162,6 +166,17 @@ static void s5l_usbphy_shutdown(struct platform_device *pdev)
 	s5l_usbphy_power_on(platform_get_drvdata(pdev));
 }
 
+/* 깨어날 때는 dwc2 보다 먼저 불린다(먼저 붙은 장치라서). 클럭을 켜 두어야 dwc2 가 레지스터를 읽어도 멈추지 않는다 */
+static int s5l_usbphy_resume(struct device *dev)
+{
+	struct phy *phy = dev_get_drvdata(dev);
+	struct s5l_usbphy *p = phy_get_drvdata(phy);
+
+	p->lost = true;
+	return s5l_usbphy_init(phy);
+}
+static DEFINE_SIMPLE_DEV_PM_OPS(s5l_usbphy_pm, NULL, s5l_usbphy_resume);
+
 static const struct of_device_id s5l_usbphy_of_match[] = {
 	{ .compatible = "apple,s5l8920-usb-phy" },
 	{ }
@@ -174,6 +189,7 @@ static struct platform_driver s5l_usbphy_driver = {
 	.driver		= {
 		.name		= "s5l8920-usb-phy",
 		.of_match_table	= s5l_usbphy_of_match,
+		.pm		= pm_sleep_ptr(&s5l_usbphy_pm),
 	},
 };
 module_platform_driver(s5l_usbphy_driver);

@@ -11,6 +11,7 @@
  * +0x800 부터 낱말 일곱 개가 울린 핀이다(핀 32개씩). 1 을 쓰면 지워진다. 모든 핀이 VIC 94번 한 줄로 온다.
  * 뜻은 iOS 6.1.6 의 AppleS5L8920XGPIOIC 에서 읽었다. 오름(8)과 내림(A)은 거기 적힌 순서로 정한 것이고 써 보지 않았다.
  * 옛 칩(S5L8900)의 핀 인터럽트 회로 0x39A00000 은 이 칩에 없다.
+ * 깊은 잠에서는 SoC 전원이 끊겨 핀 설정이 사라진다. 잠들기 전에 핀 낱말을 모두 적어 두고 깨면 그대로 되쓴다(syscore).
  */
 #include <linux/gpio/driver.h>
 #include <linux/interrupt.h>
@@ -18,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/syscore_ops.h>
 
 #define PIN(n)		((n) * 4)
 #define STATUS(g)	(0x800 + (g) * 4)
@@ -177,6 +179,35 @@ static void s5l_gpio_irq_handler(struct irq_desc *desc)
 	chained_irq_exit(parent, desc);
 }
 
+#ifdef CONFIG_PM_SLEEP
+static u32 s5l_gpio_saved[NPINS];
+
+static int s5l_gpio_suspend(void *data)
+{
+	struct s5l_gpio *g = data;
+
+	for (int i = 0; i < NPINS; i++)
+		s5l_gpio_saved[i] = readl(g->base + PIN(i));
+	return 0;
+}
+
+static void s5l_gpio_resume(void *data)
+{
+	struct s5l_gpio *g = data;
+
+	for (int i = 0; i < NPINS; i++)
+		writel(s5l_gpio_saved[i], g->base + PIN(i));
+	for (int i = 0; i < NGROUPS; i++)
+		writel(~0, g->base + STATUS(i));
+}
+
+static const struct syscore_ops s5l_gpio_syscore_ops = {
+	.suspend = s5l_gpio_suspend,
+	.resume = s5l_gpio_resume,
+};
+static struct syscore s5l_gpio_syscore = { .ops = &s5l_gpio_syscore_ops };
+#endif
+
 static int s5l_gpio_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -227,6 +258,10 @@ static int s5l_gpio_probe(struct platform_device *pdev)
 	for (i = 0; i < NGROUPS; i++)
 		writel(~0, g->base + STATUS(i));
 	dev_info(dev, "%d pins, masked %d left open\n", NPINS, open);
+#ifdef CONFIG_PM_SLEEP
+	s5l_gpio_syscore.data = g;
+	register_syscore(&s5l_gpio_syscore);
+#endif
 
 	return devm_gpiochip_add_data(dev, &g->gc, g);
 }

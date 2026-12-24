@@ -178,7 +178,47 @@ edit(K / "drivers/usb/dwc2/gadget.c", "the PHY goes off next",
                          "\t/* the PHY goes off next, no interrupt may touch the core */\n"
                          "\tdwc2_writel(hsotg, 0, GINTMSK);\n\tdwc2_disable_global_interrupts(hsotg);\n\n"
                          "\thsotg->driver = NULL;\n", 1))
-for f, marker in [("drivers/usb/dwc2/gadget.c", "if (s5l_rearm)"), ("drivers/usb/dwc2/gadget.c", "the PHY goes off next"), ("drivers/phy/Kconfig", "PHY_S5L8920_USB"), ("drivers/phy/Makefile", "phy-s5l8920-usb.o"),
+# 깊은 잠으로 전원이 끊기면 GUSBCFG 의 '기기 쪽 고정' 비트가 사라지는데, 케이블을 뽑아 연결을 끊어 둔 동안에는 dwc2_resume 이
+# 아무 일도 하지 않는다. 붙일 때마다 다시 고정한다.
+UDC_START = "\tif (!IS_ERR_OR_NULL(hsotg->uphy))\n\t\totg_set_peripheral(hsotg->uphy->otg, &hsotg->gadget);\n\n\tspin_lock_irqsave(&hsotg->lock, flags);\n\tif (dwc2_hw_is_device(hsotg)) {\n"
+edit(K / "drivers/usb/dwc2/gadget.c", "power may have been cut",
+     lambda s: s.replace(UDC_START, "\t/* the power may have been cut since the probe: force device mode again */\n"
+                         "\tif (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL)\n\t\tdwc2_force_dr_mode(hsotg);\n\n" + UDC_START, 1))
+# 시험(12-21): 깊은 잠 복귀 길의 자리 표시. dpm_resume_noirq 안 세 곳에서 부르고, cpuidle 드라이버가 덮어써 뒷불로 알린다.
+# 원인을 찾으면 뺀다(뺄 때는 가상머신 커널 소스에서 git checkout drivers/base/power/main.c).
+RESUME_NOIRQ = "\tdpm_noirq_resume_devices(state);\n\n\tresume_device_irqs();\n\tdevice_wakeup_disarm_wake_irqs();\n}\n"
+edit(K / "drivers/base/power/main.c", "pm_debug_mark",
+     lambda s: s.replace("static void dpm_noirq_resume_devices(pm_message_t state)\n",
+                         "void pm_debug_mark(int n);\nvoid __weak pm_debug_mark(int n) { }\n\n"
+                         "static void dpm_noirq_resume_devices(pm_message_t state)\n", 1)
+               .replace(RESUME_NOIRQ, "\tdpm_noirq_resume_devices(state);\n\tpm_debug_mark(1);\n\n"
+                        "\tresume_device_irqs();\n\tpm_debug_mark(2);\n\tdevice_wakeup_disarm_wake_irqs();\n"
+                        "\tpm_debug_mark(3);\n}\n", 1))
+# 장치 noirq 복원 안을 더 나눈다(12-21 v37): 비동기 시작 뒤 10, 차례 복원 뒤 11. async_synchronize_full 뒤가 1 이다
+edit(K / "drivers/base/power/main.c", "pm_debug_mark(10)",
+     lambda s: s.replace("\t\t\tdpm_async_with_cleanup(dev, async_resume_noirq);\n\t}\n",
+                         "\t\t\tdpm_async_with_cleanup(dev, async_resume_noirq);\n\t}\n\tpm_debug_mark(10);\n", 1)
+               .replace("\tmutex_unlock(&dpm_list_mtx);\n\tasync_synchronize_full();\n\tdpm_show_time(starttime, state, 0, \"noirq\");\n",
+                        "\tmutex_unlock(&dpm_list_mtx);\n\tpm_debug_mark(11);\n\tasync_synchronize_full();\n\tdpm_show_time(starttime, state, 0, \"noirq\");\n", 1))
+# 장치마다 noirq 복원 단계를 알린다(12-21 v38): 1 들어옴, 2 윗장치 기다림 끝, 3 콜백 직전, 4 끝
+edit(K / "drivers/base/power/main.c", "pm_debug_dev(",
+     lambda s: s.replace("static void device_resume_noirq(struct device *dev, pm_message_t state, bool async)\n",
+                        "void pm_debug_dev(struct device *dev, int step, bool async, void *cb);\n"
+                        "void __weak pm_debug_dev(struct device *dev, int step, bool async, void *cb) { }\n\n"
+                        "static void device_resume_noirq(struct device *dev, pm_message_t state, bool async)\n", 1)
+               .replace("\tTRACE_DEVICE(dev);\n\tTRACE_RESUME(0);\n\n\tif (dev->power.syscore || dev->power.direct_complete)\n\t\tgoto Out;\n\n\tif (!dev->power.is_noirq_suspended) {",
+                        "\tTRACE_DEVICE(dev);\n\tTRACE_RESUME(0);\n\tpm_debug_dev(dev, 1, async, NULL);\n\n\tif (dev->power.syscore || dev->power.direct_complete)\n\t\tgoto Out;\n\n\tif (!dev->power.is_noirq_suspended) {", 1)
+               .replace("\tif (!dpm_wait_for_superior(dev, async))\n\t\tgoto Out;\n\n\tskip_resume = dev_pm_skip_resume(dev);\n",
+                        "\tif (!dpm_wait_for_superior(dev, async))\n\t\tgoto Out;\n\tpm_debug_dev(dev, 2, async, NULL);\n\n\tskip_resume = dev_pm_skip_resume(dev);\n", 1)
+               .replace("Run:\n\terror = dpm_run_callback(callback, dev, state, info);\n\nSkip:\n\tdev->power.is_noirq_suspended = false;\n\nOut:\n\tcomplete_all(&dev->power.completion);\n",
+                        "Run:\n\tpm_debug_dev(dev, 3, async, callback);\n\terror = dpm_run_callback(callback, dev, state, info);\n\nSkip:\n\tdev->power.is_noirq_suspended = false;\n\nOut:\n\tcomplete_all(&dev->power.completion);\n\tpm_debug_dev(dev, 4, async, NULL);\n", 1))
+for k in ("pm_debug_dev(dev, 1,", "pm_debug_dev(dev, 2,", "pm_debug_dev(dev, 3,", "pm_debug_dev(dev, 4,"):
+    if k not in (K / "drivers/base/power/main.c").read_text():
+        sys.exit("drivers/base/power/main.c 에 " + k + " 을 못 넣음")
+if "pm_debug_mark(3)" not in (K / "drivers/base/power/main.c").read_text() or "pm_debug_mark(11)" not in (K / "drivers/base/power/main.c").read_text():
+    sys.exit("drivers/base/power/main.c 에 자리 표시를 못 넣음")
+
+for f, marker in [("drivers/usb/dwc2/gadget.c", "if (s5l_rearm)"), ("drivers/usb/dwc2/gadget.c", "the PHY goes off next"), ("drivers/usb/dwc2/gadget.c", "power may have been cut"), ("drivers/phy/Kconfig", "PHY_S5L8920_USB"), ("drivers/phy/Makefile", "phy-s5l8920-usb.o"),
                   ("drivers/gpio/Kconfig", "GPIO_S5L8920"), ("drivers/gpio/Makefile", "gpio-s5l8920.o"),
                   ("drivers/cpuidle/Kconfig.arm", "ARM_S5L8920_CPUIDLE"), ("drivers/cpuidle/Makefile", "cpuidle-s5l8920.o"),
                   ("drivers/usb/dwc2/params.c", "apple,s5l8920-otg")]:

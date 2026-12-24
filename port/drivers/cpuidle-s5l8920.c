@@ -294,9 +294,9 @@ static bool hib_pm_have;
 static unsigned int hib_gate_fix, hib_gate_bad;	/* 되돌린 수, 되읽어 다른 수 */
 /*
  * 1 이면 클럭 스위치를 되돌린다. v29 에서 1~0x31 번을 모두 되돌리자 깨어난 뒤 첫 단계에서 멈췄다(12-20 14:15).
- * 목록을 줄인 것으로는 아직 진짜 잠을 자 보지 않아 기본은 끈다. 건식 잠에서는 LLB 가 남기는 상태를 흉내 낸 뒤 되돌린다.
+ * 목록을 줄인 것은 진짜 잠에서 다섯을 모두 되돌리고 깨어났다(12-25 00:16). 건식 잠에서는 LLB 가 남기는 상태를 흉내 낸 뒤 되돌린다.
  */
-static u32 hib_gates;
+static u32 hib_gates = 1;
 
 static void hib_gate_restore(bool fake)
 {

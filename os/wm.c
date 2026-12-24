@@ -373,6 +373,7 @@ static pthread_t lit_t;
 static int lit_run;			/* 스레드를 띄웠고 아직 거두지 않았다 */
 static volatile int dark;		/* 깨어나는 중이고 화면이 아직 까맣다 */
 static volatile long long wake_at;
+static volatile int renew;		/* 터치 칩도 꺼졌다 켜졌으니 펌웨어부터 다시 넣으라 */
 
 static void cpu_up(void)
 {
@@ -410,6 +411,21 @@ static void light_off(void)
 		fprintf(stderr, "화면 회로를 끄지 못함: %s\n", lcd_why);
 	else if (speed && panel && (cpu_slow(1) || (volt && touch_core(1))))	/* 화면이 도는 동안에는 낮추지 않는다 */
 		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
+}
+
+/* 화면을 켠 채 깊은 잠에 들었다 깨면 화면 회로와 터치 칩이 꺼져 있다. 켜 둔 줄 아는데 꺼져 있으면 잤다 깬 것으로 보고 다시 켠다 */
+static void lit_check(void)
+{
+	if (!panel || screen_off || dark || lcd_is_on())
+		return;
+	fprintf(stderr, "화면 회로가 꺼져 있어 다시 켠다\n");
+	lit_wait();
+	wake_at = ui_ms();
+	cpu_up();
+	dark = renew = 1;
+	redraw();
+	if (!(lit_run = !pthread_create(&lit_t, NULL, lit_up, NULL)))
+		lit_up(NULL);
 }
 
 static void key(int k)
@@ -523,7 +539,8 @@ static void *touch_thread(void *arg)
 		Finger f[10];
 		int n, i;
 
-		if (screen_off) {
+		if (screen_off || renew) {
+			renew = 0;
 			if (on) {
 				if (id >= 0) {
 					id = -1;
@@ -731,6 +748,7 @@ int main(void)
 		p[MAX_APPS + 2] = (struct pollfd){ .fd = keys, .events = POLLIN };
 		poll(p, MAX_APPS + 3, until > now ? until - now : 0);
 		reap();
+		lit_check();
 		if (keys >= 0)
 			read_keys();
 		else if (gpio)

@@ -281,18 +281,49 @@ static u32 hib_dry, hib_cp;
 static int hib_bright = -1;
 /*
  * 깨어날 때는 iBSS 가 아니라 LLB 만 돈다. 클럭 블록(0xBF100000)을 잠들기 전과 깨어난 직후에 떠 두고(debugfs pmgr),
- * 클럭 스위치(0x78 + 4×번호)는 잠들기 전 값으로 되돌린다. 0 번(CPU)은 건드리지 않는다.
+ * 클럭 스위치(0x78 + 4×번호)는 아래 목록만 잠들기 전 값으로 되돌린다. LLB 는 0x0A(SPI1, 전원 칩과 터치)를 꺼 둔 채,
+ * 쓰지 않는 0x18·0x1D·0x1E·0x1F 를 켠 채 넘겨준다. 함께 꺼지는 0x08(USB)은 PHY 드라이버가, 0x19·0x1B·0x2B·0x2F(화면)는
+ * 화면 관리자(os/lcd.c)가 자기 순서로 켠다. 0 번(CPU)과 0x24·0x25 는 건드리지 않는다.
  */
 #define HIB_PMGR	0xBF100000
 #define PMGR_N		(0x300 / 4)
-#define GATE_FIRST	1
-#define GATE_LAST	0x31
+static const u8 hib_gate_no[] = { 0x0a, 0x18, 0x1d, 0x1e, 0x1f };
 static void __iomem *hib_pmgr;
 static u32 hib_pm_old[PMGR_N], hib_pm_new[PMGR_N];
 static bool hib_pm_have;
-static unsigned int hib_gate_fix;
-/* 1 이면 클럭 스위치를 되돌린다. v29 에서 켠 채 깨어나자 첫 단계 뒤에 멈춰(12-20 14:15) 기본은 끈다 */
+static unsigned int hib_gate_fix, hib_gate_bad;	/* 되돌린 수, 되읽어 다른 수 */
+/*
+ * 1 이면 클럭 스위치를 되돌린다. v29 에서 1~0x31 번을 모두 되돌리자 깨어난 뒤 첫 단계에서 멈췄다(12-20 14:15).
+ * 목록을 줄인 것으로는 아직 진짜 잠을 자 보지 않아 기본은 끈다. 건식 잠에서는 LLB 가 남기는 상태를 흉내 낸 뒤 되돌린다.
+ */
 static u32 hib_gates;
+
+static void hib_gate_restore(bool fake)
+{
+	int i;
+
+	hib_gate_fix = hib_gate_bad = 0;
+	for (i = 0; fake && i < ARRAY_SIZE(hib_gate_no); i++) {
+		void __iomem *g = hib_pmgr + 0x78 + 4 * hib_gate_no[i];
+
+		writel(hib_gate_no[i] == 0x0a ? readl(g) & ~0xf : readl(g) | 0xf, g);
+	}
+	for (i = 0; i < PMGR_N; i++)
+		hib_pm_new[i] = readl(hib_pmgr + 4 * i);
+	hib_pm_have = true;
+	for (i = 0; hib_gates && i < ARRAY_SIZE(hib_gate_no); i++) {
+		int w = 0x78 / 4 + hib_gate_no[i];
+		u32 v = (hib_pm_new[w] & ~0xf) | (hib_pm_old[w] & 0xf);
+
+		if (v == hib_pm_new[w])
+			continue;
+		writel(v, hib_pmgr + 4 * w);
+		hib_gate_fix++;
+		if ((readl(hib_pmgr + 4 * w) ^ v) & 0xf)
+			hib_gate_bad++;
+	}
+	dsb();
+}
 
 /* 잠들기 전 값을 두었다가 깨면 되돌린다. 0x6f 는 LLB 가 깨어날 때 0x40 으로 고쳐 쓴다 */
 static const u8 hib_reg[] = { 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x10, 0x12, 0x13, 0x16, 0x24,
@@ -797,25 +828,16 @@ static int s5l_suspend_enter(suspend_state_t state)
 
 	if (!r) {
 		/* 무엇보다 먼저: LLB 가 남긴 클럭 블록을 떠 두고, 클럭 스위치를 잠들기 전으로 */
-		for (i = 0; i < PMGR_N; i++)
-			hib_pm_new[i] = readl(hib_pmgr + 4 * i);
-		hib_pm_have = true;
+		hib_gate_restore(false);
 		hib_cpu_old = hib_pm_old[0x78 / 4];
 		hib_cpu_new = hib_pm_new[0x78 / 4];
 		if (hib_cpufix == 1 && (hib_cpu_new & CPU_OFF))
 			writel(hib_cpu_new & ~CPU_OFF, power);
 		else if (hib_cpufix == 2 && hib_cpu_new != hib_cpu_old)
 			writel(hib_cpu_old, power);
-		hib_gate_fix = 0;
-		for (i = GATE_FIRST; hib_gates && i <= GATE_LAST; i++) {
-			int w = 0x78 / 4 + i;
-
-			if ((hib_pm_new[w] ^ hib_pm_old[w]) & 0xf) {
-				writel(hib_pm_old[w], hib_pmgr + 4 * w);
-				hib_gate_fix++;
-			}
-		}
 		dsb();
+	} else if (hib_dry && hib_gates) {
+		hib_gate_restore(true);
 	}
 	hib_mem_after();
 	if (r) {
@@ -1044,8 +1066,8 @@ static int pmgr_show(struct seq_file *m, void *v)
 		seq_puts(m, "none\n");
 		return 0;
 	}
-	seq_printf(m, "gates %u gate_fix %u cpu %08x -> %08x poll %u\n", hib_gates, hib_gate_fix,
-		   hib_cpu_old, hib_cpu_new, hib_poll);
+	seq_printf(m, "gates %u gate_fix %u gate_bad %u cpu %08x -> %08x poll %u\n", hib_gates, hib_gate_fix,
+		   hib_gate_bad, hib_cpu_old, hib_cpu_new, hib_poll);
 	seq_printf(m, "cpufix %u idle_skip %u idle_seen %08x\n", hib_cpufix, idle_skip, idle_seen);
 	for (int i = 0; i < PMGR_N; i++)
 		if (hib_pm_old[i] != hib_pm_new[i])

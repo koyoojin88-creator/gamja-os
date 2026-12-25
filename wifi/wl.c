@@ -14,6 +14,7 @@
  */
 #include "../os/touch.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define NO_ANSWER 3
 #define GATE	0xBF100104
 #define RESET	(0x16 * 8 + 5)	/* 와이파이 칩: 0 이면 리셋에 묶임 */
 #define BB_RST	(0x14 * 8 + 7)	/* 통신 칩: 1 이면 리셋에 묶임 */
@@ -34,6 +36,7 @@
 #define TMSLOW	0xF98		/* 1 리셋, 0x10000 클럭, 0x20000 클럭을 늘 켬 */
 #define IDHIGH	0xFFC
 
+static int extra;	/* 1 이면 다음 읽기에서 낱말 하나를 먼저 버린다 */
 static volatile uint8_t *sd;
 static volatile uint32_t *gpio, *gate;
 
@@ -97,6 +100,14 @@ static int rw(int write, int fn, uint32_t addr, uint8_t v)
 	return r & 0xFF;
 }
 
+/* 끊긴 전송은 컨트롤러에 '읽는 중'으로 남는다. 클럭이 도는 동안 두 줄을 다시 시작해 푼다. 받는 칸에 남은 낱말은 이것으로 안 비워진다 */
+static void unstick(void)
+{
+	R8(0x2F) = 6;
+	if (!WAIT(50, !(R8(0x2F) & 6)) || (R32(0x24) & 0x303))
+		printf("  컨트롤러가 안 풀림: 상태 %08x\n", R32(0x24));
+}
+
 /*
  * CMD53: 기능 1 의 창(32KB)과 자료를 주고받는다. addr 은 칩 안 버스의 주소이고 창은 미리 맞춰 둔다.
  * 네 바이트씩 읽고 쓴다는 표시로 0x8000 을 더한다. 64 의 배수면 묶음으로, 그보다 작으면 바이트로 센다.
@@ -112,11 +123,17 @@ static int move(int write, uint32_t addr, uint32_t *buf, int len)
 	e = cmd(53, arg | (uint32_t)!!write << 31 | (blocks ? 1u << 27 | blocks : (uint32_t)len), R1 | 0x20, &r);
 	if (e || (r & 0xCB00)) {
 		printf("  CMD53 %s %08x 실패: 오류 %x 답 %x\n", write ? "쓰기" : "읽기", addr, e, r);
+		unstick();
 		return -1;
 	}
 	for (e = 0; e < len; e += unit) {
-		if (!WAIT(100, R32(0x24) & (write ? 0x400 : 0x800)) || R16(0x32))
+		if (!WAIT(100, R16(0x30) & (write ? 0x8010 : 0x8020)) || R16(0x32))
 			goto bad;
+		R16(0x30) = write ? 0x10 : 0x20;
+		if (extra) {
+			extra = 0;
+			printf("  자료가 온 때 뺀 낱말 %08x\n", R32(0x20));
+		}
 		for (i = 0; i < unit; i += 4) {
 			if (write)
 				R32(0x20) = *buf++;
@@ -128,8 +145,7 @@ static int move(int write, uint32_t addr, uint32_t *buf, int len)
 		return 0;
 bad:
 	printf("  자료 %s %08x 가 %d/%d 에서 멈춤: 상태 %08x\n", write ? "쓰기" : "읽기", addr, e, len, R32(0x30));
-	R8(0x2F) = 4;			/* 자료 줄만 다시 */
-	WAIT(50, !(R8(0x2F) & 4));
+	unstick();
 	return -1;
 }
 
@@ -220,17 +236,33 @@ static int chip(void)
 	if (window(BUS))
 		return 1;
 	printf("창 %02x %02x %02x\n", rw(0, 1, 0x1000A, 0), rw(0, 1, 0x1000B, 0), rw(0, 1, 0x1000C, 0));
-	if (!rd(BUS, &id))
-		printf("한 번에 네 바이트 %08x\n", id);
 	for (i = 0; i < 4; i++) {
 		if ((v = rw(0, 1, i, 0)) < 0)
-			break;
+			return 1;
 		id2 |= (uint32_t)v << 8 * i;
 	}
-	printf("한 바이트씩 %d개 %08x\n", i, id2);
-	if (!id || id != id2) {
-		printf("두 방법의 값이 다름\n");
-		return 1;
+	printf("한 바이트씩 %08x\n", id2);
+	/*
+	 * 실패한 읽기가 받는 칸에 낱말을 남기면 그 뒤가 모두 밀린다(리셋해도, 도구를 다시 돌려도 남는다).
+	 * 다른 칸을 네 번 읽은 다음의 칩 번호가 맞으면 밀리지 않은 것이다. 아니면 한 낱말씩 빼며 다시 본다.
+	 */
+	for (i = 0; ; i++) {
+		if (rd(BUS + IDHIGH, &id) || rd(BUS + IDHIGH, &id) || rd(BUS + IDHIGH, &id) || rd(BUS + IDHIGH, &id) || rd(BUS, &id))
+			return 1;
+		printf("한 번에 네 바이트 %08x\n", id);
+		if (id && id == id2)
+			break;
+		if (i == 6) {
+			printf("두 방법의 값이 다름\n");
+			return 1;
+		}
+		if (i & 1) {		/* 자료가 온 때에 하나 더 뺀다 */
+			extra = 1;
+			if (rd(BUS, &id))
+				return 1;
+		} else {		/* 쉬는 때에 뺀다 */
+			printf("  쉬는 때 뺀 낱말 %08x\n", R32(0x20));
+		}
 	}
 	printf("칩 번호 %04x 판 %x 꾸러미 %x\n", id & 0xFFFF, id >> 16 & 15, id >> 20 & 15);
 	return 0;
@@ -239,14 +271,14 @@ static int chip(void)
 static int ram(void)
 {
 	static const struct { uint32_t at; int id; const char *name; } want[] = {
-		{ SDIOD, 0x829, "SDIO" }, { ARM, 0x82A, "CPU" }, { SOCRAM, 0x80E, "램" },
+		{ SDIOD, 0x80D, "SDIO" }, { ARM, 0x825, "CPU" }, { SOCRAM, 0x80E, "램" },
 	};
 	static uint32_t buf[4096], got[4096];
 	uint32_t v, at, size;
 	int i, pass, bad = 0;
 	double t;
 
-	for (at = BUS; at < BUS + 0x7000; at += 0x1000) {
+	for (at = BUS; at <= SOCRAM; at += 0x1000) {	/* 다섯뿐이다. 그 뒤를 읽으면 자료가 깨져 온다 */
 		if (rd(at + IDHIGH, &v))
 			return 1;
 		printf("부품 %08x: %08x 번호 %03x 판 %x\n", at, v, v >> 4 & 0x8FF, (v >> 8 & 0x70) | (v & 15));
@@ -305,6 +337,18 @@ static int ram(void)
 	return bad || !(v & 1);
 }
 
+/* iBSS 와 iOS 가 통신 칩을 켜는 순서: 전원선, 단추 누름, 리셋 풀기, 단추 놓기 */
+static void modem_on(void)
+{
+	touch_pmu_wr(0x52, 0x09);
+	usleep(100000);
+	gpio[BB_KEY] = 0x213;
+	usleep(100000);
+	gpio[BB_RST] = 0x212;
+	usleep(500000);
+	gpio[BB_KEY] = 0x212;
+}
+
 static int talk(int with_ram)
 {
 	uint32_t r = 0, rca;
@@ -327,6 +371,7 @@ static int talk(int with_ram)
 		return 1;
 	}
 	R16(0x2C) |= 4;
+	unstick();
 	/* iOS 순서: 클럭을 내보내면서 리셋을 붙잡았다 놓는다 */
 	for (i = 0; i < 20; i++) {	/* 통신 칩이 깨어나는 동안은 답이 없다 */
 		gpio[RESET] = 0x212;
@@ -338,7 +383,7 @@ static int talk(int with_ram)
 	}
 	printf("CMD5 %d번째: 오류 %x 답 %08x\n", i + 1, e, r);
 	if (e)
-		return 1;
+		return NO_ANSWER;
 	for (i = 0; i < 100 && !(r >> 31); i++) {
 		if ((e = cmd(5, 0x300000 & r ? 0x300000 : r & 0xFFFF00, R4, &r)))
 			break;
@@ -380,6 +425,11 @@ int main(int argc, char **argv)
 		printf("전원 칩 자리를 못 잡음\n");
 		return 1;
 	}
+	/* 켠 채로 죽으면 통신 칩이 배터리를 계속 쓴다. 셸이 끊겨도 끝까지 가서 되돌린다 */
+	signal(SIGHUP, SIG_IGN);
+	signal(SIGINT, SIG_IGN);
+	signal(SIGTERM, SIG_IGN);
+	signal(SIGPIPE, SIG_IGN);
 	rail = touch_pmu(0x52);
 	if (rail != 0x09 && rail != 0x0B) {
 		printf("전원 칩 0x52 가 모르는 값(%02x)이라 멈춤\n", rail);
@@ -390,15 +440,8 @@ int main(int argc, char **argv)
 		printf("통신 칩 핀이 모르는 값(%x %x)이라 멈춤\n", bb0, gpio[BB_KEY]);
 		return 1;
 	}
-	if (rail == 0x0B) {		/* iBSS 와 iOS 가 켜는 순서: 전원선, 단추 누름, 리셋 풀기, 단추 놓기 */
-		touch_pmu_wr(0x52, 0x09);
-		usleep(100000);
-		gpio[BB_KEY] = 0x213;
-		usleep(100000);
-		gpio[BB_RST] = 0x212;
-		usleep(500000);
-		gpio[BB_KEY] = 0x212;
-	}
+	if (rail == 0x0B)
+		modem_on();
 	printf("전원선 %02x -> %02x, 통신 칩 리셋 %x -> %x\n", rail, touch_pmu(0x52), bb0, gpio[BB_RST]);
 	gate0 = *gate;
 	pin0 = gpio[RESET];
@@ -406,6 +449,14 @@ int main(int argc, char **argv)
 	*gate = gate0 | 0xF;
 	usleep(1000);
 	bad = talk(!strcmp(argv[1], "ram"));
+	if (bad == NO_ANSWER && rail == 0x0B) {
+		printf("답이 없어 통신 칩을 껐다 다시 켠다\n");
+		gpio[BB_RST] = 0x213;
+		touch_pmu_wr(0x52, 0x0B);
+		usleep(1000000);
+		modem_on();
+		bad = talk(!strcmp(argv[1], "ram"));
+	}
 
 	R16(0x2C) = 0;
 	R8(0x29) = 0;

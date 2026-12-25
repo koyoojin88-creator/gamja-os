@@ -9,6 +9,9 @@
  *   wl ask 펌웨어 설정   fw 에 이어 펌웨어에 판·칩 정보·무선 주소를 묻는다. 주소는 설정의 것과 같은지만 찍는다
  *   wl scan 펌웨어 설정  무선을 켜고 주변 공유기를 찾는다. 공유기가 스스로 알리는 신호를 듣기만 하고 묻는 신호는 보내지 않는다.
  *             이웃의 것도 들어 있으니 이름과 주소는 찍지 않고 채널별 개수와 세기만 찍는다
+ *   wl country 펌웨어 설정  나라를 한국으로 바꾸고 되읽는다. 무선은 켜지 않는다
+ *   wl join 펌웨어 설정 열쇠  공유기에 붙어 열쇠까지 맞춘 뒤 바로 끊는다. 신호를 보낸다. 자료는 보내지 않는다.
+ *             열쇠는 key.py 가 만든다. 공유기의 이름과 주소는 찍지 않는다
  *
  * SDIO 컨트롤러는 0x80000000 이고 레지스터는 SD 협회의 표준(SDHCI 3.0) 그대로다. 클럭 스위치는 0x23 번(0xBF100104)이다.
  * 바로 옆 0x24·0x25 번(0xBF100108·10C)은 끄면 폰이 느려지니 건드리지 않는다.
@@ -45,7 +48,7 @@
 #define IDHIGH	0xFFC
 #define RAMSIZE	0x60000u
 
-enum { ID, RAM, FW, ASK, SCAN };
+enum { ID, RAM, FW, ASK, SCAN, COUNTRY, JOIN };
 static uint32_t fw[RAMSIZE / 4], nv[1024];	/* 펌웨어와 설정. 64 의 배수로 채워 둔다 */
 static int fw_len, nv_len;
 
@@ -498,6 +501,43 @@ static int get(int ms)
 	return 0;
 }
 
+/*
+ * 칩이 스스로 알리는 일(통로 1). 이더넷 글 꼴이고 종류가 886C 다. 그 뒤 10바이트를 건너면 판 2, 표시 2, 일 4, 결과 4,
+ * 까닭 4 가 큰 자리부터 온다. 공유기 주소도 들어 있어 이 넷만 찍는다.
+ */
+static struct { int linked, named, keyed, lost; } net = { 0, -1, -1, 0 };
+
+static void event(int len)
+{
+	uint8_t *h = (uint8_t *)pkt, *e;
+	uint32_t type, status, reason, flags;
+	int i;
+
+	if (len == h[7])	/* 보내도 되는 차례만 알리는 빈 글 */
+		return;
+	for (i = h[7] + 12; i < h[7] + 24 && i + 28 <= len; i++)
+		if (h[i] == 0x88 && h[i + 1] == 0x6C)
+			break;
+	if (i >= h[7] + 24 || i + 28 > len) {
+		printf("  모르는 알림, 길이 %d\n", len);
+		return;
+	}
+	e = h + i + 12;
+	flags = e[2] << 8 | e[3];
+	type = e[6] << 8 | e[7];
+	status = e[10] << 8 | e[11];
+	reason = e[14] << 8 | e[15];
+	printf("  알림 %u: 결과 %u 까닭 %u 표시 %x\n", type, status, reason, flags);
+	if (type == 0)
+		net.named = status;
+	if (type == 16)
+		net.linked = flags & 1;
+	if (type == 46)
+		net.keyed = status;
+	if (type == 5 || type == 6 || type == 11 || type == 12)
+		net.lost = 1;
+}
+
 /* 명령 하나를 보내고 답을 buf 에 받는다. 답의 길이를 돌려준다. set 이면 설정을 바꾸는 명령이다 */
 static int call(const char *what, uint32_t op, int set, void *buf, int len)
 {
@@ -529,6 +569,8 @@ static int call(const char *what, uint32_t op, int set, void *buf, int len)
 			return -1;
 		}
 		h = (uint8_t *)pkt;
+		if ((h[5] & 15) == 1)
+			event(got);
 		if ((h[5] & 15) || got < h[7] + 16)
 			continue;
 		memcpy(c, h + h[7], 16);
@@ -595,7 +637,7 @@ static int scan(void)
 {
 	static union { uint32_t w[512]; char s[2048]; uint8_t b[2048]; } a;
 	static uint32_t c0[256], c1[256];
-	static uint8_t seen[256][6];
+	static uint8_t seen[256][6], b26[16];
 	struct { uint32_t version; uint16_t action, zero; uint32_t ssid_len; uint8_t ssid[32], bssid[6], bss_type, scan_type;
 		 int32_t nprobes, active, passive, home; uint32_t channels; } q;
 	int num[256] = { 0 }, best[256], i, j, k, n, off, len, ch, rssi, count = 0, hidden = 0, bad = 0, status = -1, n0, n1;
@@ -603,7 +645,8 @@ static int scan(void)
 	memset(&a, 0, sizeof(a));
 	if (ask("나라", 83, &a, 4) > 0)
 		printf("  = %.3s\n", a.s);
-	if (set("듣기만 하기", 49, 1) || set_var("scan_passive_time", &(int){ 110 }, 4))
+	b26[26 / 8] = 1 << 26 % 8;	/* 찾기가 끝났다는 알림 */
+	if (set_var("event_msgs", b26, 16) || set("듣기만 하기", 49, 1) || set_var("scan_passive_time", &(int){ 110 }, 4))
 		return 1;
 	if (set("켜기", 2, 0) || set("라디오 풀기", 38, 0x10000))
 		return 1;
@@ -675,6 +718,97 @@ static int scan(void)
 	printf("\n");
 	bad |= set("끄기", 3, 0);
 	return bad || status || !count;
+}
+
+/* 나라를 한국으로. 켜기 전에 한다. 되읽어 다르면 신호를 보내지 않게 멈춘다 */
+static int country(void)
+{
+	union { uint32_t w[33]; char s[132]; } a;
+	int i;
+
+	if (ask("지금 나라", 83, memset(&a, 0, sizeof(a)), 4) > 0)
+		printf("  = %.3s\n", a.s);
+	strcpy(memset(&a, 0, sizeof(a)), "KR");
+	if (call("나라를 KR 로", 84, 1, &a, 4) < 0)
+		return 1;
+	if (ask("다시 읽은 나라", 83, memset(&a, 0, sizeof(a)), 4) <= 0)
+		return 1;
+	printf("  = %.3s\n", a.s);
+	if (strncmp(a.s, "KR", 3))
+		return 1;
+	memset(&a, 0, sizeof(a));
+	a.w[0] = 32;
+	if (ask("쓸 수 있는 채널", 217, &a, sizeof(a)) > 0) {
+		printf("  =");
+		for (i = 0; i < (int)a.w[0] && i < 32; i++)
+			printf(" %u", a.w[1 + i]);
+		printf("\n");
+	}
+	return 0;
+}
+
+/* ms 동안, 또는 다 됐거나 틀어질 때까지 칩의 알림을 듣는다. 자료 글은 세기만 하고 버린다 */
+static void listen_for(int ms, int joining)
+{
+	double end = now() + ms;
+	uint8_t *h = (uint8_t *)pkt;
+	int got, data = 0;
+
+	while (now() < end) {
+		if (joining ? (net.linked && net.keyed == 6) || net.named > 0 || net.lost : !net.linked || net.lost)
+			break;
+		if ((got = get(100)) < 0)
+			break;
+		if (got && (h[5] & 15) == 1)
+			event(got);
+		data += got && (h[5] & 15) == 2;
+	}
+	printf("  버린 자료 글 %d개\n", data);
+}
+
+/* 순서는 docs/hardware.md '공유기에 붙는 순서' */
+static uint8_t key[128];
+
+static int join(void)
+{
+	static uint32_t c0[256], c1[256];
+	uint8_t mask[16] = { 0 }, pmk[68] = { 32, 0 }, ssid[36];
+	static const uint8_t want[] = { 0, 3, 5, 6, 7, 11, 12, 16, 46 };
+	int32_t rssi = 0;
+	double t;
+	int i, bad, joined;
+
+	for (i = 0; i < (int)sizeof(want); i++)
+		mask[want[i] / 8] |= 1 << want[i] % 8;
+	memcpy(ssid, key, 36);
+	memcpy(pmk + 4, key + 36, 32);
+	bad = country() || set_var("sup_wpa", &(int){ 1 }, 4) || set_var("event_msgs", mask, 16) ||
+	      set("켜기", 2, 0) || set("라디오 풀기", 38, 0x10000) || set("망 종류", 20, 1) || set("인증", 22, 0) ||
+	      set("규격 WPA2", 165, 0x80) || set("암호 AES", 134, 4) || call("열쇠", 268, 1, pmk, 68) < 0 ||
+	      set_var("sup_wpa_tmo", &(int){ 6000 }, 4);
+	memset(pmk, 0, sizeof(pmk));
+	if (bad) {
+		set("끄기", 3, 0);
+		return 1;
+	}
+	counters(c0, sizeof(c0));
+	t = now();
+	bad = call("이름", 26, 1, ssid, 36) < 0;
+	if (!bad)
+		listen_for(12000, 1);
+	joined = net.linked && net.keyed == 6;
+	printf("%.1f초: %s (이름 %d, 이어짐 %d, 열쇠 %d)\n", (now() - t) / 1000, joined ? "붙었다" : "못 붙었다",
+	       net.named, net.linked, net.keyed);
+	if (joined && ask("신호 세기", 127, &rssi, 4) > 0)
+		printf("  = %ddBm\n", rssi);
+	counters(c1, sizeof(c1));
+	if (net.linked) {
+		bad |= set("끊기", 52, 0);
+		listen_for(2000, 0);
+		printf("  %s\n", net.linked && !net.lost ? "끊겼다는 알림이 안 옴" : "끊겼다");
+	}
+	bad |= set("끄기", 3, 0);
+	return bad || !joined;
 }
 
 static int questions(void)
@@ -787,6 +921,10 @@ static int boot(int mode)
 	}
 	if (mode == SCAN)
 		return scan();
+	if (mode == COUNTRY)
+		return country();
+	if (mode == JOIN)
+		return join();
 	for (i = 0; i < 3; i++) {
 		if (rd(SDIOD + 0x20, &v) || rd(SDIOD + 0x4C, &mail))
 			return 1;
@@ -891,9 +1029,11 @@ int main(int argc, char **argv)
 	mode = argc == 2 && !strcmp(argv[1], "id") ? ID : argc == 2 && !strcmp(argv[1], "ram") ? RAM :
 	       argc == 4 && !strcmp(argv[1], "fw") ? FW :
 	       argc == 4 && !strcmp(argv[1], "ask") ? ASK :
-	       argc == 4 && !strcmp(argv[1], "scan") ? SCAN : -1;
+	       argc == 4 && !strcmp(argv[1], "scan") ? SCAN :
+	       argc == 4 && !strcmp(argv[1], "country") ? COUNTRY :
+	       argc == 5 && !strcmp(argv[1], "join") ? JOIN : -1;
 	if (mode < 0) {
-		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw|ask|scan 펌웨어 설정\n");
+		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw|ask|scan|country 펌웨어 설정 | wl join 펌웨어 설정 열쇠\n");
 		return 2;
 	}
 	if (mode >= FW) {
@@ -903,6 +1043,10 @@ int main(int argc, char **argv)
 			fprintf(stderr, "둘을 더하면 램보다 크다\n");
 			return 2;
 		}
+	}
+	if (mode == JOIN && (file(argv[4], key, sizeof(key)) != 68 || key[0] < 1 || key[0] > 32 || key[1] || key[2] || key[3])) {
+		fprintf(stderr, "열쇠 파일의 꼴이 다르다\n");
+		return 2;
 	}
 	fd = open("/dev/mem", O_RDWR | O_SYNC);
 	if (fd < 0 || !(sd = map(fd, 0x80000000)) || !(gpio = map(fd, 0x83000000)) || !(gate = map(fd, GATE))) {

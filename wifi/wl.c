@@ -6,7 +6,8 @@
  *   wl ram    칩 안의 램 전체에 무늬를 쓰고 되읽어 견준다. 칩의 CPU 는 세워 둔 채이고 펌웨어는 넣지 않는다
  *   wl fw 펌웨어 설정   둘(fetch_ios.sh 가 만든 fw.bin 과 nvram.bin)을 칩의 램에 넣고 CPU 를 풀어 돌기 시작하는지 본다.
  *             끝나면 칩을 다시 리셋에 묶으니 펌웨어는 사라진다. 전파를 내는 명령은 보내지 않는다
- *   wl ask 펌웨어 설정   fw 에 이어 펌웨어에 판·칩 정보·무선 주소를 묻는다. 주소는 설정의 것과 같은지만 찍는다
+ *   wl ask 펌웨어 설정   fw 에 이어 펌웨어에 판·칩 정보·무선 주소를 묻는다. 주소는 설정의 것과 같은지만 찍는다.
+ *             이어서 같은 물음을 500번 되풀이하고 3초를 가만히 기다려, 칩의 부름(인터럽트)을 놓치거나 헛울리는지 센다
  *   wl scan 펌웨어 설정  무선을 켜고 주변 공유기를 찾는다. 공유기가 스스로 알리는 신호를 듣기만 하고 묻는 신호는 보내지 않는다.
  *             이웃의 것도 들어 있으니 이름과 주소는 찍지 않고 채널별 개수와 세기만 찍는다
  *   wl country 펌웨어 설정  나라를 한국으로 바꾸고 되읽는다. 무선은 켜지 않는다
@@ -22,12 +23,14 @@
  */
 #include "../os/touch.h"
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -461,16 +464,61 @@ static uint32_t pkt[1024];
 static int waiting;	/* 펌웨어가 보낼 글이 있다고 알렸다 */
 
 /* 글 하나를 받는다. 길이를 돌려주고, ms 안에 안 오면 0, 오류면 -1 */
+static int uio = -1;	/* /dev/uio0. 없거나 WL_POLL 을 주면(-1) 0.5ms 마다 들여다본다 */
+static struct { int irq, look, missed, idle; } seen;
+
+/*
+ * 칩이 할 말이 생기면 자료 줄 1번(DAT1)으로 알린다. 칩 쪽(CCCR 4: 전체·기능 1·기능 2)을 켜고 컨트롤러의 카드 인터럽트를 연다.
+ * 순서는 iOS 의 enableInterrupts 와 같다. 커널은 한 번 울리면 막아 두고, 여기서 1 을 쓰면 다시 연다. 할 말이 남아 있으면 바로 또 울린다.
+ */
+static int irq_on(void)
+{
+	if (uio < 0)
+		return 0;
+	if (rw(1, 0, 4, 7) < 0 || rw(0, 0, 4, 0) != 7) {
+		printf("칩의 인터럽트가 안 켜짐\n");
+		return 1;
+	}
+	R32(0x34) = 0x00FF0133;
+	R32(0x38) = 0x100;
+	return 0;
+}
+
+/* 칩이 부를 때까지 ms 동안 잔다. 불렀으면 1 */
+static int irq_wait(double ms)
+{
+	struct pollfd p = { uio, POLLIN, 0 };
+	uint32_t n = 1;
+
+	if (uio < 0) {
+		usleep(500);
+		return 1;
+	}
+	/* 컨트롤러는 한 번 선 표시를 붙잡아 둔다. 켜기 비트를 내렸다 올려야 지워진다. 칩이 아직 부르고 있으면 곧 다시 선다 */
+	R32(0x34) = 0x00FF0033;
+	R32(0x34) = 0x00FF0133;
+	if (write(uio, &n, 4) != 4 || poll(&p, 1, (int)ms + 1) != 1 || read(uio, &n, 4) != 4)
+		return 0;
+	seen.irq++;
+	return 1;
+}
+
 static int get(int ms)
 {
 	double end = now() + ms;
 	uint8_t *h = (uint8_t *)pkt;
 	uint32_t v, mail;
-	int len;
+	int len, called = 1;
 
-	do {
+	for (;;) {
+		if (!waiting)		/* 먼저 들여다보지 않는다. 부를 때까지 자고, 끝내 안 부르면 한 번만 본다 */
+			called = irq_wait(end > now() ? end - now() : 0);
 		if (rd(SDIOD + 0x20, &v) || (v && wr(SDIOD + 0x20, v)))
 			return -1;
+		seen.look++;
+		if (uio >= 0 && called && seen.irq && !(v & 0xE0) && !waiting && seen.idle++ < 3)
+			printf("  헛울림: 칩의 대기 칸 %02x, 이유 %08x, 컨트롤러 %08x, 줄 %x\n", rw(0, 0, 5, 0), v, R32(0x30), R32(0x24) >> 20 & 15);
+		seen.missed += !called && (v & 0xE0);	/* 안 불렀는데 할 말이 있었다 */
 		if (v & 0x80) {
 			if (rd(SDIOD + 0x4C, &mail) || wr(SDIOD + 0x40, 2))	/* 읽었다고 알린다 */
 				return -1;
@@ -479,7 +527,8 @@ static int get(int ms)
 		if (v & 0x40)
 			waiting = 1;
 		if (!waiting) {
-			usleep(500);
+			if (now() >= end)
+				return 0;
 			continue;
 		}
 		if (xfer(0, 2, 0, pkt, 64))
@@ -497,7 +546,29 @@ static int get(int ms)
 			return -1;
 		printf("  받은 글: 길이 %d 차례 %d 통로 %d 머리 %d, 보내도 되는 차례 %d 앞까지\n", len, h[4], h[5] & 15, h[7], h[9]);
 		return len;
-	} while (now() < end);
+	}
+}
+
+static double cpu(void)
+{
+	struct rusage u;
+
+	getrusage(RUSAGE_SELF, &u);
+	return (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1e3 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e3;
+}
+
+/* 물어볼 것이 없을 때 3초를 기다리며 CPU 를 얼마나 쓰는지 본다 */
+static int quiet(void)
+{
+	double t = now(), c = cpu();
+	int look = seen.look, got = 0, n;
+
+	while (now() - t < 3000) {
+		if ((n = get(3000 - (int)(now() - t))) < 0)
+			return 1;
+		got += n > 0;
+	}
+	printf("가만히 %.0fms: 들여다보기 %d번, 온 글 %d개, CPU %.1fms\n", now() - t, seen.look - look, got, cpu() - c);
 	return 0;
 }
 
@@ -591,6 +662,27 @@ static int call(const char *what, uint32_t op, int set, void *buf, int len)
 static int ask(const char *what, uint32_t op, void *buf, int len)
 {
 	return call(what, op, 0, buf, len);
+}
+
+/* 같은 물음을 500번 되풀이해 부름을 놓치는 때가 있는지 본다. 무선과 상관없는 '명령 규약의 판'이다 */
+static int many(void)
+{
+	double t, d, sum = 0, max = 0, c = cpu();
+	int i, irq = seen.irq, bad = 0;
+	uint32_t v;
+
+	for (i = 0; i < 500; i++) {
+		v = 0;
+		while (waiting && get(0) > 0)	/* 받을 것을 비워, 다음 답은 반드시 부름을 기다리게 한다 */
+			;
+		t = now();
+		bad += ask("되풀이", 1, &v, 4) != 4 || v != 1;
+		d = now() - t;
+		sum += d;
+		max = d > max ? d : max;
+	}
+	printf("되풀이 %d번: 틀림 %d, 평균 %.2fms, 가장 늦은 것 %.2fms, 인터럽트 %d번, CPU %.0fms\n", i, bad, sum / i, max, seen.irq - irq, cpu() - c);
+	return bad;
 }
 
 static int set(const char *what, uint32_t op, uint32_t v)
@@ -912,10 +1004,13 @@ static int boot(int mode)
 	ok = WAIT(1000, (c = rw(0, 0, 3, 0)) < 0 || c & 4) && c >= 0;
 	printf("기능 2: %s (준비 칸 %02x, %.1fms)\n", ok ? "준비됨" : "안 됨", c, now() - t);
 	if ((c = rw(0, 1, 0x1000E, 0)) < 0 || rw(1, 1, 0x1000E, c & 0x3E) < 0 || rw(1, 1, 0x1000D, 4) < 0 ||
-	    rw(1, 1, 0x10008, 8) < 0 || wr(SDIOD + 0x24, 0xE0) || !ok)
+	    rw(1, 1, 0x10008, 8) < 0 || wr(SDIOD + 0x24, 0xE0) || !ok || irq_on())
 		return 1;
 	if (mode == ASK) {
+		t = now();
 		ok = !questions();
+		printf("물음 %.0fms\n", now() - t);
+		ok = !many() && !quiet() && ok;
 		shared(token);
 		return !ok;
 	}
@@ -1053,6 +1148,8 @@ int main(int argc, char **argv)
 		perror("/dev/mem");
 		return 1;
 	}
+	if (mode >= ASK && !getenv("WL_POLL"))
+		uio = open("/dev/uio0", O_RDWR);
 	if (touch_map()) {
 		printf("전원 칩 자리를 못 잡음\n");
 		return 1;
@@ -1090,6 +1187,9 @@ int main(int argc, char **argv)
 		bad = talk(mode);
 	}
 
+	R32(0x38) = 0;
+	if (mode >= ASK)
+		printf("인터럽트 %d번(%s), 헛울림 %d번, 안 불렀는데 할 말이 있던 때 %d번\n", seen.irq, uio < 0 ? "쓰지 않음" : "씀", seen.idle, seen.missed);
 	R16(0x2C) = 0;
 	R8(0x29) = 0;
 	gpio[RESET] = 0x212;

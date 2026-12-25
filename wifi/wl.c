@@ -4,6 +4,8 @@
  *
  *   wl id     칩을 깨워 번호를 읽고, 쓴 것을 모두 되돌린다
  *   wl ram    칩 안의 램 전체에 무늬를 쓰고 되읽어 견준다. 칩의 CPU 는 세워 둔 채이고 펌웨어는 넣지 않는다
+ *   wl fw 펌웨어 설정   둘(fetch_ios.sh 가 만든 fw.bin 과 nvram.bin)을 칩의 램에 넣고 CPU 를 풀어 돌기 시작하는지 본다.
+ *             끝나면 칩을 다시 리셋에 묶으니 펌웨어는 사라진다. 전파를 내는 명령은 보내지 않는다
  *
  * SDIO 컨트롤러는 0x80000000 이고 레지스터는 SD 협회의 표준(SDHCI 3.0) 그대로다. 클럭 스위치는 0x23 번(0xBF100104)이다.
  * 바로 옆 0x24·0x25 번(0xBF100108·10C)은 끄면 폰이 느려지니 건드리지 않는다.
@@ -17,6 +19,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -34,7 +37,14 @@
 #define ARM	(BUS + 0x3000)
 #define SOCRAM	(BUS + 0x4000)
 #define TMSLOW	0xF98		/* 1 리셋, 0x10000 클럭, 0x20000 클럭을 늘 켬 */
+#define TMSHIGH	0xF9C
+#define IMSTATE	0xF90
 #define IDHIGH	0xFFC
+#define RAMSIZE	0x60000u
+
+enum { ID, RAM, FW };
+static uint32_t fw[RAMSIZE / 4], nv[1024];	/* 펌웨어와 설정. 64 의 배수로 채워 둔다 */
+static int fw_len, nv_len;
 
 static int extra;	/* 1 이면 다음 읽기에서 낱말 하나를 먼저 버린다 */
 static volatile uint8_t *sd;
@@ -268,22 +278,34 @@ static int chip(void)
 	return 0;
 }
 
-static int ram(void)
+/* 부품을 리셋했다가 켠다. iOS 와 같은 순서이고, 쓴 것이 닿도록 쓸 때마다 되읽는다 */
+static int core_on(uint32_t core)
+{
+	uint32_t v;
+
+	if (wr(core + TMSLOW, 0x30001) || rd(core + TMSLOW, &v) || wr(core + TMSHIGH, 0) || wr(core + IMSTATE, 0) ||
+	    wr(core + TMSLOW, 0x30000) || rd(core + TMSLOW, &v) || wr(core + TMSLOW, 0x10000) || rd(core + TMSLOW, &v))
+		return 1;
+	if (v != 0x10000)
+		printf("부품 %08x 상태가 %08x\n", core, v);
+	return v != 0x10000;
+}
+
+/* 부품이 아는 자리에 있고, CPU 가 서 있고, 램 크기가 맞는지 본 뒤 램을 켠다. 하나라도 다르면 아무것도 쓰지 않는다 */
+static int ready(void)
 {
 	static const struct { uint32_t at; int id; const char *name; } want[] = {
 		{ SDIOD, 0x80D, "SDIO" }, { ARM, 0x825, "CPU" }, { SOCRAM, 0x80E, "램" },
 	};
-	static uint32_t buf[4096], got[4096];
-	uint32_t v, at, size;
-	int i, pass, bad = 0;
-	double t;
+	uint32_t v, at;
+	int i;
 
 	for (at = BUS; at <= SOCRAM; at += 0x1000) {	/* 다섯뿐이다. 그 뒤를 읽으면 자료가 깨져 온다 */
 		if (rd(at + IDHIGH, &v))
 			return 1;
 		printf("부품 %08x: %08x 번호 %03x 판 %x\n", at, v, v >> 4 & 0x8FF, (v >> 8 & 0x70) | (v & 15));
 	}
-	for (i = 0; i < 3; i++) {	/* 자리가 읽은 대로가 아니면 아무것도 쓰지 않는다 */
+	for (i = 0; i < 3; i++) {
 		if (rd(want[i].at + IDHIGH, &v))
 			return 1;
 		if ((v >> 4 & 0x8FF) != (uint32_t)want[i].id) {
@@ -298,19 +320,27 @@ static int ram(void)
 		printf("칩의 CPU 가 리셋에 묶여 있지 않아 멈춤\n");
 		return 1;
 	}
-	/* 램 부품을 리셋했다가 켠다 */
-	if (wr(SOCRAM + TMSLOW, 0x30001) || rd(SOCRAM + TMSLOW, &v) || wr(SOCRAM + TMSLOW, 0x30000) ||
-	    rd(SOCRAM + TMSLOW, &v) || wr(SOCRAM + TMSLOW, 0x10000) || rd(SOCRAM + TMSLOW, &v))
+	if (core_on(SOCRAM) || rd(SOCRAM, &v))
 		return 1;
-	printf("램 부품 상태 %08x", v);
-	if (rd(SOCRAM, &v))
-		return 1;
-	size = (v >> 4 & 15) << ((v & 15) + 14);
-	printf(", 정보 %08x: %u바이트\n", v, size);
-	if (size != 0x60000) {
+	at = (v >> 4 & 15) << ((v & 15) + 14);
+	printf("램 정보 %08x: %u바이트\n", v, at);
+	if (at != RAMSIZE) {
 		printf("램 크기가 384KB 가 아니라 멈춤\n");
 		return 1;
 	}
+	return 0;
+}
+
+static int ram(void)
+{
+	static uint32_t buf[4096], got[4096];
+	const uint32_t size = RAMSIZE;
+	uint32_t v, at;
+	int i, pass, bad = 0;
+	double t;
+
+	if (ready())
+		return 1;
 	for (pass = 0; pass < 2; pass++) {	/* 자리마다 다른 값, 둘째 바퀴는 뒤집어서 */
 #define PAT(a)	(((a) * 0x9E3779B1u ^ (a) >> 7) ^ (pass ? ~0u : 0))
 		t = now();
@@ -337,6 +367,150 @@ static int ram(void)
 	return bad || !(v & 1);
 }
 
+/* 램의 at 부터 쓰고 되읽어 견준다. len 은 64 의 배수 */
+static int put(uint32_t at, uint32_t *src, int len, const char *name)
+{
+	static uint32_t got[4096];
+	int n, i, k, bad = 0;
+
+	for (i = 0; i < len; i += n) {
+		n = 0x4000 - ((at + i) & 0x3FFF);
+		n = n < len - i ? n : len - i;
+		if (window(at + i) || move(1, at + i, src + i / 4, n))
+			return 1;
+	}
+	for (i = 0; i < len; i += n) {
+		n = 0x4000 - ((at + i) & 0x3FFF);
+		n = n < len - i ? n : len - i;
+		if (window(at + i) || move(0, at + i, got, n))
+			return 1;
+		for (k = 0; k < n / 4; k++)
+			bad += got[k] != src[i / 4 + k];
+	}
+	printf("%s: %05x 부터 %d바이트, 되읽어 다른 낱말 %d\n", name, at, len, bad);
+	return bad;
+}
+
+/* 램의 글을 읽는다. addr 은 4 의 배수가 아니어도 된다 */
+static int text(uint32_t addr, char *out, int len)
+{
+	uint32_t v = 0;
+	int i;
+
+	for (i = 0; i < len; i++, addr++) {
+		if ((!i || !(addr & 3)) && rd(addr & ~3u, &v))
+			return -1;
+		out[i] = v >> (addr & 3) * 8;
+	}
+	return 0;
+}
+
+/*
+ * 펌웨어는 켜지면 램 맨 끝의 낱말(설정 글의 길이를 적어 둔 자리)을 자기 정보 묶음의 주소로 바꾼다.
+ * 묶음과 기록의 꼴은 리눅스 brcmfmac 의 sdpcm_shared 와 rte_console 에서 가져왔다.
+ */
+static void shared(uint32_t token)
+{
+	static char log[8192];
+	uint32_t at, w[7], c[5];
+	int i, n;
+
+	if (rd(RAMSIZE - 4, &at))
+		return;
+	printf("램 맨 끝 %08x%s\n", at, at == token ? " (넣은 그대로)" : "");
+	if (at == token || !at || at & 3 || at > RAMSIZE - sizeof(w))
+		return;
+	for (i = 0; i < 7; i++)
+		if (rd(at + i * 4, &w[i]))
+			return;
+	printf("펌웨어 정보: 표시 %08x(판 %d%s%s) 기록 자리 %08x\n", w[0], w[0] & 0xFF,
+	       w[0] & 0x200 ? ", 단언 실패" : "", w[0] & 0x400 ? ", 예외로 멈춤" : "", w[5]);
+	if (!w[5] || w[5] & 3 || w[5] > RAMSIZE - sizeof(c))
+		return;
+	for (i = 0; i < 5; i++)
+		if (rd(w[5] + i * 4, &c[i]))
+			return;
+	printf("기록: 자리 %08x 크기 %u 쓴 곳 %u\n", c[2], c[3], c[4]);
+	n = c[4] < c[3] ? c[4] : c[3];
+	if (n > (int)sizeof(log) - 1)
+		n = sizeof(log) - 1;
+	if (c[2] >= RAMSIZE || c[3] > RAMSIZE - c[2] || text(c[2], log, n))
+		return;
+	for (i = 0; i < n; i++)
+		putchar(log[i] == '\n' || (log[i] >= 32 && log[i] < 127) ? log[i] : ' ');
+	printf("\n--- 기록 끝\n");
+}
+
+/* 순서는 docs/hardware.md '펌웨어를 올리는 순서' */
+static int boot(void)
+{
+	uint32_t token = (nv_len - 1) / 4, v = 0, mail = 0;
+	double t = now();
+	int c = 0, i, ok;
+
+	token |= ~token << 16;
+	if (ready())
+		return 1;
+	/* 칩 공통부의 핀 설정과 구동 세기(12mA), SDIO 부품 */
+	if (wr(BUS + 0x88, 0x000A005A) || wr(BUS + 0x58, 0) || wr(BUS + 0x5C, 0) || wr(BUS + 0x650, 1) ||
+	    rd(BUS + 0x654, &v) || wr(BUS + 0x654, (v & ~0x3800u) | 7 << 11) || rd(SDIOD, &v) || wr(SDIOD, v | 2))
+		return 1;
+	if (rw(1, 1, 0x1000E, 0x08) < 0 || !WAIT(100, (c = rw(0, 1, 0x1000E, 0)) < 0 || c & 0x40) || c < 0) {
+		printf("기본 클럭이 안 옴 %02x\n", c);
+		return 1;
+	}
+	if (rd(BUS + 0x618, &v) || wr(BUS + 0x618, v | 0x400) || core_on(SOCRAM) || wr(RAMSIZE - 4, 0))
+		return 1;
+	if (put(0, fw, fw_len, "펌웨어") || put(RAMSIZE - nv_len, nv, nv_len, "설정") || wr(RAMSIZE - 4, token) ||
+	    rd(RAMSIZE - 4, &v) || v != token) {
+		printf("넣은 것이 달라 CPU 를 풀지 않음\n");
+		return 1;
+	}
+	if (wr(SDIOD + 0x20, 0xFFFFFFFF))
+		return 1;
+	printf("넣는 데 %.0fms. 칩의 CPU 를 푼다\n", now() - t);
+	if (core_on(ARM))
+		return 1;
+	usleep(250000);
+	if ((c = rw(0, 1, 0x1000E, 0)) < 0 || rw(1, 1, 0x1000E, c | 0x10) < 0)
+		return 1;
+	t = now();
+	ok = WAIT(1000, (c = rw(0, 1, 0x1000E, 0)) < 0 || c & 0x80) && c >= 0;
+	printf("빠른 클럭 칸 %02x: %s (%.1fms)\n", c, ok ? "준비됨, 펌웨어가 돈다" : "안 옴", now() - t);
+	shared(token);
+	if (!ok)
+		return 1;
+	/* 대화할 준비: 규약 판을 알리고 기능 2 를 켠다. 글은 주고받지 않는다 */
+	if (wr(SDIOD + 0x48, 0x40000) || (c = rw(0, 0, 2, 0)) < 0 || rw(1, 0, 2, c | 4) < 0)
+		return 1;
+	t = now();
+	ok = WAIT(1000, (c = rw(0, 0, 3, 0)) < 0 || c & 4) && c >= 0;
+	printf("기능 2: %s (준비 칸 %02x, %.1fms)\n", ok ? "준비됨" : "안 됨", c, now() - t);
+	for (i = 0; i < 3; i++) {
+		if (rd(SDIOD + 0x20, &v) || rd(SDIOD + 0x4C, &mail))
+			return 1;
+		printf("인터럽트 %08x 펌웨어가 보낸 쪽지 %08x\n", v, mail);
+		usleep(100000);
+	}
+	shared(token);
+	return !ok;
+}
+
+/* 파일을 읽어 64 의 배수로 0 을 채운다. 길이(채우기 전)를 돌려준다 */
+static int file(const char *path, void *buf, int max)
+{
+	FILE *f = fopen(path, "rb");
+	int n = f ? (int)fread(buf, 1, max, f) : 0;
+
+	if (f)
+		fclose(f);
+	if (n < 4 || n == max) {
+		fprintf(stderr, "%s: 없거나 비었거나 너무 크다\n", path);
+		exit(2);
+	}
+	return n;
+}
+
 /* iBSS 와 iOS 가 통신 칩을 켜는 순서: 전원선, 단추 누름, 리셋 풀기, 단추 놓기 */
 static void modem_on(void)
 {
@@ -349,7 +523,7 @@ static void modem_on(void)
 	gpio[BB_KEY] = 0x212;
 }
 
-static int talk(int with_ram)
+static int talk(int mode)
 {
 	uint32_t r = 0, rca;
 	int e, i;
@@ -404,19 +578,30 @@ static int talk(int with_ram)
 	}
 	printf("SDIO 판 %02x 능력 %02x\n", rw(0, 0, 0, 0), rw(0, 0, 8, 0));
 	info();
-	return chip() || (with_ram && ram());
+	return chip() || (mode == RAM && ram()) || (mode == FW && boot());
 }
 
 int main(int argc, char **argv)
 {
 	uint32_t pin0, gate0, bb0;
-	int fd = open("/dev/mem", O_RDWR | O_SYNC), bad, rail;
+	int fd, bad, rail, mode;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc != 2 || (strcmp(argv[1], "id") && strcmp(argv[1], "ram"))) {
-		fprintf(stderr, "쓰는 법: wl id|ram\n");
+	mode = argc == 2 && !strcmp(argv[1], "id") ? ID : argc == 2 && !strcmp(argv[1], "ram") ? RAM :
+	       argc == 4 && !strcmp(argv[1], "fw") ? FW : -1;
+	if (mode < 0) {
+		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw 펌웨어 설정\n");
 		return 2;
 	}
+	if (mode == FW) {
+		fw_len = (file(argv[2], fw, sizeof(fw)) + 63) & ~63;
+		nv_len = (file(argv[3], nv, sizeof(nv) - 128) + 67) & ~63;	/* 끝 네 바이트는 길이를 적는 자리 */
+		if (fw_len + nv_len > (int)RAMSIZE) {
+			fprintf(stderr, "둘을 더하면 램보다 크다\n");
+			return 2;
+		}
+	}
+	fd = open("/dev/mem", O_RDWR | O_SYNC);
 	if (fd < 0 || !(sd = map(fd, 0x80000000)) || !(gpio = map(fd, 0x83000000)) || !(gate = map(fd, GATE))) {
 		perror("/dev/mem");
 		return 1;
@@ -448,14 +633,14 @@ int main(int argc, char **argv)
 	printf("처음 값: 클럭 %x 리셋 핀 %x\n", gate0, pin0);
 	*gate = gate0 | 0xF;
 	usleep(1000);
-	bad = talk(!strcmp(argv[1], "ram"));
+	bad = talk(mode);
 	if (bad == NO_ANSWER && rail == 0x0B) {
 		printf("답이 없어 통신 칩을 껐다 다시 켠다\n");
 		gpio[BB_RST] = 0x213;
 		touch_pmu_wr(0x52, 0x0B);
 		usleep(1000000);
 		modem_on();
-		bad = talk(!strcmp(argv[1], "ram"));
+		bad = talk(mode);
 	}
 
 	R16(0x2C) = 0;

@@ -6,6 +6,7 @@
  *   wl ram    칩 안의 램 전체에 무늬를 쓰고 되읽어 견준다. 칩의 CPU 는 세워 둔 채이고 펌웨어는 넣지 않는다
  *   wl fw 펌웨어 설정   둘(fetch_ios.sh 가 만든 fw.bin 과 nvram.bin)을 칩의 램에 넣고 CPU 를 풀어 돌기 시작하는지 본다.
  *             끝나면 칩을 다시 리셋에 묶으니 펌웨어는 사라진다. 전파를 내는 명령은 보내지 않는다
+ *   wl ask 펌웨어 설정   fw 에 이어 펌웨어에 판·칩 정보·무선 주소를 묻는다. 주소는 설정의 것과 같은지만 찍는다
  *
  * SDIO 컨트롤러는 0x80000000 이고 레지스터는 SD 협회의 표준(SDHCI 3.0) 그대로다. 클럭 스위치는 0x23 번(0xBF100104)이다.
  * 바로 옆 0x24·0x25 번(0xBF100108·10C)은 끄면 폰이 느려지니 건드리지 않는다.
@@ -42,7 +43,7 @@
 #define IDHIGH	0xFFC
 #define RAMSIZE	0x60000u
 
-enum { ID, RAM, FW };
+enum { ID, RAM, FW, ASK };
 static uint32_t fw[RAMSIZE / 4], nv[1024];	/* 펌웨어와 설정. 64 의 배수로 채워 둔다 */
 static int fw_len, nv_len;
 
@@ -119,13 +120,13 @@ static void unstick(void)
 }
 
 /*
- * CMD53: 기능 1 의 창(32KB)과 자료를 주고받는다. addr 은 칩 안 버스의 주소이고 창은 미리 맞춰 둔다.
- * 네 바이트씩 읽고 쓴다는 표시로 0x8000 을 더한다. 64 의 배수면 묶음으로, 그보다 작으면 바이트로 센다.
+ * CMD53: 자료를 주고받는다. 네 바이트씩 읽고 쓴다는 표시로 0x8000 을 더한다. 64 의 배수면 묶음으로, 그보다 작으면 바이트로 센다.
+ * 기능 1 은 칩 안 버스의 창(32KB)이라 자리가 하나씩 늘고, 기능 2 는 펌웨어와 글을 주고받는 통로라 자리가 그대로다.
  */
-static int move(int write, uint32_t addr, uint32_t *buf, int len)
+static int xfer(int write, int fn, uint32_t addr, uint32_t *buf, int len)
 {
 	int blocks = len >= 64 ? len / 64 : 0, unit = blocks ? 64 : len, i, e;
-	uint32_t r, arg = 1u << 28 | 1u << 26 | ((addr & 0x7FFF) | 0x8000) << 9;
+	uint32_t r, arg = (uint32_t)fn << 28 | (fn == 1 ? 1u << 26 : 0) | ((addr & 0x7FFF) | 0x8000) << 9;
 
 	R16(0x04) = unit;
 	R16(0x06) = blocks ? blocks : 1;
@@ -157,6 +158,12 @@ bad:
 	printf("  자료 %s %08x 가 %d/%d 에서 멈춤: 상태 %08x\n", write ? "쓰기" : "읽기", addr, e, len, R32(0x30));
 	unstick();
 	return -1;
+}
+
+/* 기능 1 의 창으로 주고받는다. addr 은 칩 안 버스의 주소이고 창은 미리 맞춰 둔다 */
+static int move(int write, uint32_t addr, uint32_t *buf, int len)
+{
+	return xfer(write, 1, addr, buf, len);
 }
 
 /* 창을 addr 이 든 32KB 로 옮긴다. 같은 창이면 그대로 둔다 */
@@ -441,8 +448,161 @@ static void shared(uint32_t token)
 	printf("\n--- 기록 끝\n");
 }
 
+/*
+ * 펌웨어와 주고받는 글. 꼴은 docs/hardware.md '펌웨어에 묻는 법'.
+ * 글 하나는 머리 12바이트(길이, 길이를 뒤집은 값, 차례, 통로, 0, 머리 길이, 0 넷)와 내용이다. 통로 0 이 명령이다.
+ */
+static uint32_t pkt[1024];
+static int waiting;	/* 펌웨어가 보낼 글이 있다고 알렸다 */
+
+/* 글 하나를 받는다. 길이를 돌려주고, ms 안에 안 오면 0, 오류면 -1 */
+static int get(int ms)
+{
+	double end = now() + ms;
+	uint8_t *h = (uint8_t *)pkt;
+	uint32_t v, mail;
+	int len;
+
+	do {
+		if (rd(SDIOD + 0x20, &v) || (v && wr(SDIOD + 0x20, v)))
+			return -1;
+		if (v & 0x80) {
+			if (rd(SDIOD + 0x4C, &mail) || wr(SDIOD + 0x40, 2))	/* 읽었다고 알린다 */
+				return -1;
+			printf("  쪽지 %08x\n", mail);
+		}
+		if (v & 0x40)
+			waiting = 1;
+		if (!waiting) {
+			usleep(500);
+			continue;
+		}
+		if (xfer(0, 2, 0, pkt, 64))
+			return -1;
+		len = h[0] | h[1] << 8;
+		if (!len && !h[2] && !h[3]) {	/* 더 없다 */
+			waiting = 0;
+			continue;
+		}
+		if ((len ^ (h[2] | h[3] << 8)) != 0xFFFF || len < 12 || len > (int)sizeof(pkt) || h[7] < 12 || h[7] > len) {
+			printf("  글의 머리가 이상함 %08x %08x %08x\n", pkt[0], pkt[1], pkt[2]);
+			return -1;
+		}
+		if (len > 64 && xfer(0, 2, 0, pkt + 16, (len - 64 + 63) & ~63))
+			return -1;
+		printf("  받은 글: 길이 %d 차례 %d 통로 %d 머리 %d, 보내도 되는 차례 %d 앞까지\n", len, h[4], h[5] & 15, h[7], h[9]);
+		return len;
+	} while (now() < end);
+	return 0;
+}
+
+/* 명령 하나를 보내고 답을 buf 에 받는다. 답의 길이를 돌려준다. 읽기만 한다(설정을 바꾸는 표시는 넣지 않는다) */
+static int ask(const char *what, uint32_t op, void *buf, int len)
+{
+	static uint32_t out[128];
+	static uint8_t seq;
+	static uint16_t id;
+	uint8_t *h = (uint8_t *)out;
+	uint32_t c[4];
+	int n = 12 + 16 + len, i, got;
+
+	memset(out, 0, sizeof(out));
+	h[0] = n;
+	h[1] = n >> 8;
+	h[2] = ~n;
+	h[3] = ~n >> 8;
+	h[4] = seq++;
+	h[7] = 12;
+	out[3] = op;
+	out[4] = len;
+	out[5] = (uint32_t)++id << 16;
+	memcpy(out + 7, buf, len);
+	printf("%s\n", what);
+	if (xfer(1, 2, 0, out, (n + 63) & ~63))
+		return -1;
+	for (i = 0; i < 20; i++) {
+		if ((got = get(1000)) <= 0) {
+			printf("  답이 %s\n", got ? "깨짐" : "없음");
+			return -1;
+		}
+		h = (uint8_t *)pkt;
+		if ((h[5] & 15) || got < h[7] + 16)
+			continue;
+		memcpy(c, h + h[7], 16);
+		if (c[0] != op || c[2] >> 16 != id)
+			continue;
+		if (c[2] & 1) {
+			printf("  펌웨어가 거절함: 상태 %d\n", (int)c[3]);
+			return -1;
+		}
+		got -= h[7] + 16;
+		got = got < len ? got : len;
+		memcpy(buf, h + h[7] + 16, got);
+		return got;
+	}
+	return -1;
+}
+
+/* 이름으로 묻기(명령 262). 이름을 넣은 자리에 답이 온다 */
+static int ask_var(const char *name, void *buf, int len)
+{
+	memset(buf, 0, len);
+	strcpy(buf, name);
+	return ask(name, 262, buf, len);
+}
+
+static int questions(void)
+{
+	union { uint32_t w[64]; char s[256]; uint8_t b[256]; } a;
+	unsigned int m[6];
+	int i, n, bad = 0;
+	char *p, *end = (char *)nv + nv_len;
+
+	if (ask("약속된 숫자", 0, memset(&a, 0, sizeof(a)), 4) == 4)
+		printf("  = %08x\n", a.w[0]);
+	else
+		return 1;
+	if (ask("명령 규약의 판", 1, memset(&a, 0, sizeof(a)), 4) == 4)
+		printf("  = %u\n", a.w[0]);
+	else
+		bad++;
+	if (ask_var("ver", &a, 256) > 0)
+		printf("  = %.255s\n", a.s);
+	else
+		bad++;
+	if ((n = ask("칩 정보", 98, memset(&a, 0, sizeof(a)), 64)) > 0) {
+		printf("  =");
+		for (i = 0; i < n / 4; i++)
+			printf(" %x", a.w[i]);
+		printf("\n");
+	} else {
+		bad++;
+	}
+	if (ask("무선이 켜져 있나", 162, memset(&a, 0, sizeof(a)), 4) == 4)
+		printf("  = %u\n", a.w[0]);
+	else
+		bad++;
+	if (ask_var("cur_etheraddr", &a, 32) >= 6) {
+		for (p = (char *)nv; p < end && strncmp(p, "macaddr=", 8); p += strlen(p) + 1)
+			;
+		if (p < end && sscanf(p + 8, "%x:%x:%x:%x:%x:%x", m, m + 1, m + 2, m + 3, m + 4, m + 5) == 6) {
+			for (i = 0; i < 6 && m[i] == a.b[i]; i++)
+				;
+			printf("  = 설정에 넣은 주소와 %s\n", i == 6 ? "같다" : "다르다");
+			bad += i != 6;
+		} else {
+			printf("  설정에 주소가 없다\n");
+			bad++;
+		}
+	} else {
+		bad++;
+	}
+	printf("못 받은 답 %d\n", bad);
+	return !!bad;
+}
+
 /* 순서는 docs/hardware.md '펌웨어를 올리는 순서' */
-static int boot(void)
+static int boot(int mode)
 {
 	uint32_t token = (nv_len - 1) / 4, v = 0, mail = 0;
 	double t = now();
@@ -480,12 +640,25 @@ static int boot(void)
 	shared(token);
 	if (!ok)
 		return 1;
-	/* 대화할 준비: 규약 판을 알리고 기능 2 를 켠다. 글은 주고받지 않는다 */
-	if (wr(SDIOD + 0x48, 0x40000) || (c = rw(0, 0, 2, 0)) < 0 || rw(1, 0, 2, c | 4) < 0)
+	/* 대화할 준비: 규약 판을 알리고, 기본 클럭을 붙잡은 채 기능 2 를 켠다 */
+	if (wr(SDIOD + 0x48, 0x40000) || rw(1, 1, 0x1000E, c | 1) < 0)
+		return 1;
+	usleep(1000);
+	rw(1, 0, 0x210, 64);		/* 기능 2 의 묶음 크기 */
+	rw(1, 0, 0x211, 0);
+	if ((c = rw(0, 0, 2, 0)) < 0 || rw(1, 0, 2, c | 4) < 0)
 		return 1;
 	t = now();
 	ok = WAIT(1000, (c = rw(0, 0, 3, 0)) < 0 || c & 4) && c >= 0;
 	printf("기능 2: %s (준비 칸 %02x, %.1fms)\n", ok ? "준비됨" : "안 됨", c, now() - t);
+	if ((c = rw(0, 1, 0x1000E, 0)) < 0 || rw(1, 1, 0x1000E, c & 0x3E) < 0 || rw(1, 1, 0x1000D, 4) < 0 ||
+	    rw(1, 1, 0x10008, 8) < 0 || wr(SDIOD + 0x24, 0xE0) || !ok)
+		return 1;
+	if (mode == ASK) {
+		ok = !questions();
+		shared(token);
+		return !ok;
+	}
 	for (i = 0; i < 3; i++) {
 		if (rd(SDIOD + 0x20, &v) || rd(SDIOD + 0x4C, &mail))
 			return 1;
@@ -578,7 +751,7 @@ static int talk(int mode)
 	}
 	printf("SDIO 판 %02x 능력 %02x\n", rw(0, 0, 0, 0), rw(0, 0, 8, 0));
 	info();
-	return chip() || (mode == RAM && ram()) || (mode == FW && boot());
+	return chip() || (mode == RAM && ram()) || (mode >= FW && boot(mode));
 }
 
 int main(int argc, char **argv)
@@ -588,12 +761,13 @@ int main(int argc, char **argv)
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	mode = argc == 2 && !strcmp(argv[1], "id") ? ID : argc == 2 && !strcmp(argv[1], "ram") ? RAM :
-	       argc == 4 && !strcmp(argv[1], "fw") ? FW : -1;
+	       argc == 4 && !strcmp(argv[1], "fw") ? FW :
+	       argc == 4 && !strcmp(argv[1], "ask") ? ASK : -1;
 	if (mode < 0) {
-		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw 펌웨어 설정\n");
+		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw|ask 펌웨어 설정\n");
 		return 2;
 	}
-	if (mode == FW) {
+	if (mode >= FW) {
 		fw_len = (file(argv[2], fw, sizeof(fw)) + 63) & ~63;
 		nv_len = (file(argv[3], nv, sizeof(nv) - 128) + 67) & ~63;	/* 끝 네 바이트는 길이를 적는 자리 */
 		if (fw_len + nv_len > (int)RAMSIZE) {

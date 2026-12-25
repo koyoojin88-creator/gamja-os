@@ -19,7 +19,7 @@ extern uint32_t pkt[1024];	/* 방금 받은 글 */
 extern int waiting;		/* 펌웨어가 보낼 글이 있다고 알렸다 */
 extern int broken;		/* 칩과 말이 끊겼다. 처음부터 다시 켜야 한다 */
 extern struct seen { int irq, look, missed, idle, data, bad; } seen;	/* 센 것: 인터럽트, 들여다봄, 놓침, 헛울림, 자료 글, 꼴이 달라 버린 글 */
-extern struct net { int linked, named, keyed, lost, why; } net;	/* 붙은 상태. named 는 0, keyed 는 6 이 좋은 값이고 -1 은 아직 */
+extern struct net { int linked, named, keyed, lost, by, why; } net;	/* 붙은 상태. named 는 0, keyed 는 6 이 좋은 값이고 -1 은 아직. by 는 끊었다는 알림의 종류 */
 extern void (*on_data)(const uint8_t *frame, int len);	/* 온 이더넷 글을 받을 곳 */
 
 int chip_lock(void);		/* 두 프로그램이 칩을 같이 만지지 않게 잠근다. 0 이면 됨 */

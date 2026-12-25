@@ -358,9 +358,9 @@ static void event(int len)
 	type = e[6] << 8 | e[7];
 	status = e[10] << 8 | e[11];
 	reason = e[14] << 8 | e[15];
-	say("  알림 %u: 결과 %u 까닭 %u 표시 %x\n", type, status, reason, flags);
+	say("  알림 %u: 결과 %u 까닭 %u 표시 %x (%.0fms)\n", type, status, reason, flags, now());
 	if (type == 5 || type == 6 || type == 11 || type == 12)
-		net.why = reason;
+		net.by = type, net.why = reason;
 	if (type == 0)
 		net.named = status;
 	if (type == 16)
@@ -589,7 +589,7 @@ int join_go(const uint8_t *key)
 {
 	uint8_t ssid[36];
 
-	net = (struct net){ 0, -1, -1, 0, 0 };
+	net = (struct net){ 0, -1, -1, 0, 0, 0 };
 	memcpy(ssid, key, 36);
 	return call("이름", 26, 1, ssid, 36) < 0;
 }
@@ -605,7 +605,7 @@ int chip_run(void)
 	token |= ~token << 16;
 	seq = room = hold = 0;
 	waiting = broken = 0;
-	net = (struct net){ 0, -1, -1, 0, 0 };
+	net = (struct net){ 0, -1, -1, 0, 0, 0 };
 	if (chip_ready())
 		return 1;
 	/* 칩 공통부의 핀 설정과 구동 세기(12mA), SDIO 부품 */

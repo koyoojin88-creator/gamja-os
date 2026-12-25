@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/signalfd.h>
@@ -143,7 +144,7 @@ static int join(void)
 		note("붙음(%.1f초)", (now() - t) / 1000);
 		return -1;
 	}
-	note("못 붙음(이름 %d, 이어짐 %d, 열쇠 %d, 까닭 %d)", net.named, net.linked, net.keyed, net.why);
+	note("못 붙음(이름 %d, 이어짐 %d, 열쇠 %d, 알림 %d 까닭 %d)", net.named, net.linked, net.keyed, net.by, net.why);
 	/* 이름은 받아 줬는데 열쇠에서 막혔으면 비밀번호가 다른 것으로 본다 */
 	return net.named == 0 && net.keyed != 6 ? REFUSED : NO_AP;
 }
@@ -219,6 +220,7 @@ int main(int argc, char **argv)
 	double t;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	chatty = getenv("WIFI_SAY") != NULL;	/* 하는 일을 낱낱이 찍는다. 펌웨어의 기록에 이 폰의 주소가 들 수 있으니 까닭을 찾을 때만 쓴다 */
 	if (argc != 4) {
 		fprintf(stderr, "쓰는 법: wifi 펌웨어 설정 열쇠\n");
 		return 2;
@@ -246,7 +248,7 @@ int main(int argc, char **argv)
 			carrier(1);
 			r = carry();
 			carrier(0);
-			note("끊김: %s(까닭 %d). 보낸 글 %lu, 받은 글 %d, 버린 글 %lu", why[r], net.why, sent, seen.data, unsent + seen.bad);
+			note("끊김: %s(알림 %d 까닭 %d). 보낸 글 %lu, 받은 글 %d, 버린 글 %lu", why[r], net.by, net.why, sent, seen.data, unsent + seen.bad);
 			if (now() - t > 60000)
 				wait = 1;
 			on = r != BROKEN;

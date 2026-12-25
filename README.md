@@ -57,7 +57,7 @@
 - 처음에 커널의 네트워크를 꺼 두고 만들어, 소켓 없이 화면 관리자가 앱에 메모리 그림판과 파이프 둘을 파일 번호로 물려준다.
 - 앱 넷과 화면 관리자를 합쳐 메모리를 약 9MB 쓰고, 쉴 때 CPU 는 0% 였다(2026-12-13 3GS 에서 잰 값).
 
-하드웨어에서 알아낸 것은 [docs/hardware.md](docs/hardware.md)에, 잠들고 깨어나는 설계는 [docs/sleep.md](docs/sleep.md)에, 아직 폰에서 돌려 보지 않은 와이파이 프로그램의 설계는 [docs/wifi.md](docs/wifi.md)에 있다.
+하드웨어에서 알아낸 것은 [docs/hardware.md](docs/hardware.md)에, 잠들고 깨어나는 설계는 [docs/sleep.md](docs/sleep.md)에, 집 공유기까지 ping 이 되는 와이파이 프로그램의 설계와 시험은 [docs/wifi.md](docs/wifi.md)에 있다.
 
 ## 빌드
 

@@ -47,7 +47,7 @@ addr() {	# 공유기 쪽과 폰 쪽에 고정 주소를 준다
 	ip -n $N addr add 10.9.0.2/24 dev wlan0
 }
 png() { ip netns exec $N ping -q -W 1 "$@" 10.9.0.1 | tee /tmp/ping | grep -q " 0% packet loss"; }
-joins() { grep -c "붙음(" /tmp/log; }
+joins() { grep -c "[0-9] 붙음(" /tmp/log; }
 boots() { grep -c "흉내: 켬" /tmp/log; }
 quit_() { kill -TERM $W; wait $W; local r=$?; W=; [ $r = "${1:-0}" ] || fail "끝 코드 $r"; }
 begin_() { begin; addr; png -c 3 -i 0.1 || fail "첫 핑"; }
@@ -114,7 +114,7 @@ deaf)
 refuse)
 	begin; f badkey 1; wait $W; r=$?; W=; [ $r = 4 ] || fail "틀린 열쇠의 끝 코드 $r"; [ "$(grep -c "못 붙음" /tmp/log)" = 2 ] || fail "두 번이 아님"
 	cp /tmp/log /tmp/log1; rm /tmp/fake.cmd; begin; f xz 1; wait $W; r=$?; W=; [ $r = 3 ] || fail "나라가 다른 때의 끝 코드 $r"
-	grep -q "붙음(" /tmp/log && fail "나라 없이 붙음"
+	grep -q "[0-9] 붙음(" /tmp/log && fail "나라 없이 붙음"
 	cat /tmp/log1 >> /tmp/log; rm /tmp/fake.cmd; begin; addr; f badkey 1; f drop; sleep 12; kill -0 $W || fail "붙어 본 열쇠인데 그만둠"; f badkey 0; until_ 30 up || fail "다시 못 붙음"; quit_ ;;
 absent)
 	begin; f dead 2; f absent 1; sleep 20; grep "초 뒤 다시" /tmp/log | cut -c16- | tr '\n' ' '; echo

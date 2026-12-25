@@ -11,7 +11,8 @@
  *    주는 쪽이 힘에 부쳐 칩이 한도를 떨어뜨리면 되는 데까지만 받고, 다시 꽂을 때까지 더 올리지 않는다.
  * 3) 전원 칩은 덜 찼는데도 "다 참"으로 멈출 때가 있다(켠 직후 95%). 그대로 두면 꽂혀 있어도 계속 닳는다.
  *    iOS 처럼 잔량이 95% 아래로 내려가면 충전을 새로 시작시킨다. 세 번 해도 충전이 안 되면 다시 꽂을 때까지 그만둔다.
- * 4) 시작할 때 통신 칩을 끈다. 켜 둘 까닭이 없는데 배터리에서 늘 46mA 를 쓴다. 안 쓰는 회로의 클럭도 끈다(5~6mA).
+ * 4) 막 켜져 시계가 1970년이면 전원 칩의 시계로 맞춘다. 컴퓨터가 없어도 된다.
+ * 5) 시작할 때 통신 칩을 끈다. 켜 둘 까닭이 없는데 배터리에서 늘 46mA 를 쓴다. 안 쓰는 회로의 클럭도 끈다(5~6mA).
  */
 #include "battery.h"
 #include "touch.h"
@@ -45,6 +46,24 @@ static void put(const char *v)
 		fputs(v, f);
 		fclose(f);
 	}
+}
+
+/* 이미 맞춰진 시계는 건드리지 않는다. 배터리가 다 닳아 전원 칩이 처음으로 돌아갔으면 말이 안 되는 시각이 나오니 쓰지 않는다 */
+static void set_clock(void)
+{
+	const uint32_t y2026 = 1767225600;
+	struct timespec t = { 0 };
+	uint32_t s;
+
+	if (time(NULL) >= (time_t)y2026)
+		return;
+	s = touch_clock();
+	if (s < y2026 || s > INT32_MAX) {
+		say("전원 칩의 시계를 쓸 수 없다(%u)\n", s);
+		return;
+	}
+	t.tv_sec = s;
+	say("시계를 %s %u\n", clock_settime(CLOCK_REALTIME, &t) ? "맞추지 못했다" : "맞췄다", s);
 }
 
 /* 속도는 화면 관리자가 쥐고 있으니 케이블이 어떤지 알려 준다. 꽂혀 있으면 화면이 꺼져도 보통 속도로 둔다 */
@@ -96,6 +115,7 @@ int main(void)
 		sleep(60);
 		return 1;
 	}
+	set_clock();
 	if (battery_resume())				/* 지난번에 멈춘 채 죽었으면 되돌린다 */
 		say("USB 입력을 되돌리지 못했다\n");
 	say("통신 칩을 %s\n", touch_modem_off() ? "끄지 못했다" : "껐다");

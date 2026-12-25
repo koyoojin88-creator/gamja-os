@@ -2,23 +2,45 @@
 /* 전원 돌보기(os/power.c)를 꾸민 배터리로 돌려 본다. 시간은 건너뛰고, USB 한도가 언제 바뀌는지만 본다. */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static unsigned fake_sleep(unsigned s);
 #define main power_main
 #define sleep fake_sleep
 #define fopen fake_fopen
+#define time fake_time
+#define clock_settime fake_settime
+static time_t fake_time(time_t *t);
+static int fake_settime(clockid_t c, const struct timespec *t);
 static FILE *fake_fopen(const char *p, const char *m);
 static void harvest(void);
 #include "../power.c"
 #undef main
 #undef sleep
 #undef fopen
+#undef time
+#undef clock_settime
 
 static int now, plugged = 1, temp = 330, broken, limit_ma = 100, joined = 1, resets, bad;
 static int pulled, blind, rest, early, looked, hasty;
 static char wrote[32];
 static int state = BAT_CHARGING, mah = 900, restarts, works = 1, charger, supply = 450, raises;
+
+static time_t wall;
+static uint32_t chip;
+static time_t fake_time(time_t *t) { (void)t; return wall; }
+static int fake_settime(clockid_t c, const struct timespec *t) { (void)c; wall = t->tv_sec; return 0; }
+uint32_t touch_clock(void) { return chip; }
+
+static void clock_is(const char *what, time_t from, uint32_t c, time_t to)
+{
+	wall = from;
+	chip = c;
+	set_clock();
+	printf("시계, %s: %lld %s\n", what, (long long)wall, wall == to ? "맞음" : "틀림");
+	bad |= wall != to;
+}
 
 int battery_open(void) { return 0; }
 int battery_power(void) { return plugged; }
@@ -130,6 +152,11 @@ static unsigned fake_sleep(unsigned s)
 
 int main(void)
 {
+	clock_is("막 켜짐", 3, 1798208809, 1798208809);
+	clock_is("이미 맞음", 1798208000, 1798209999, 1798208000);
+	clock_is("칩을 못 읽음", 3, 0, 3);
+	clock_is("칩이 처음으로 돌아감", 3, 120, 3);
+	clock_is("너무 먼 미래", 3, 0xFFFFFFF0u, 3);
 	power_main();
 	want("돌보기가 끝남", 100);
 	usb("돌보기가 끝남", 0);

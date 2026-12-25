@@ -118,6 +118,31 @@ int touch_pmu_wr(int r, int v)
 	return ok;
 }
 
+/* 전원 칩 0x4C~0x4F 는 1초에 하나씩 오르는 수, 0x64~0x67 은 iOS 가 거기에 더해 시각을 얻는 값이다. 둘 다 읽기만 한다.
+ * 읽는 사이 자리올림이 있을 수 있어 iOS 처럼 두 번 읽어 같을 때만 믿는다 */
+static int le32(int r, uint32_t *v)
+{
+	*v = 0;
+	for (int i = 0; i < 4; i++) {
+		int b = touch_pmu(r + i);
+
+		if (b < 0)
+			return -1;
+		*v |= (uint32_t)b << 8 * i;
+	}
+	return 0;
+}
+
+uint32_t touch_clock(void)
+{
+	uint32_t a, b, off, off2;
+
+	for (int i = 0; i < 4; i++)
+		if (!le32(0x4C, &a) && !le32(0x4C, &b) && !le32(0x64, &off) && !le32(0x64, &off2) && a == b && off == off2)
+			return a + off;
+	return 0;
+}
+
 /* 화면 뒤의 불. iOS 는 전원 칩 0x26 에서 0xC3 을 지우고, 켤 때 비트 0 을 세운다. 밝기(0x25)는 iBSS 가 둔 그대로 쓴다 */
 int touch_light(int on)
 {

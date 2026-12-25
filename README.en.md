@@ -8,6 +8,7 @@ Write-ups:
 
 - [Two days to Gamja OS on an iPhone 3GS](https://koyoojin.pages.dev/posts/two-days-to-gamja-os), from the first boot to opening an app by touch.
 - [Finding the power that leaked with the screen off](https://koyoojin.pages.dev/posts/screen-off-power), from 157 mA down to 48 mA.
+- [Putting an iPhone 3GS to sleep for nine hours](https://koyoojin.pages.dev/posts/one-night-of-deep-sleep), cutting power to all but memory and measuring about 0.7 mA over one night.
 
 [한국어](README.md)
 

@@ -7,6 +7,7 @@
 
 - [아이폰 3GS에 감자 OS를 올린 이틀](https://koyoojin.pages.dev/posts/two-days-to-gamja-os). 첫 부팅부터 터치로 앱을 열기까지다.
 - [화면을 꺼도 새던 전기를 찾아서](https://koyoojin.pages.dev/posts/screen-off-power). 화면을 끈 전류를 157mA 에서 48mA 로 줄인 과정이다.
+- [아이폰 3GS를 아홉 시간 재웠다](https://koyoojin.pages.dev/posts/one-night-of-deep-sleep). 메모리만 남기고 전원을 끊어 하룻밤 재우고, 평균 약 0.7mA 를 잰 과정이다.
 
 [English](README.en.md)
 

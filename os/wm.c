@@ -7,7 +7,7 @@
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
  *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
  *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 켤 수 있으면 기본이 on), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
- * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
+ * 소켓을 쓰지 않고 파일 번호를 물려주는 것으로 앱과 잇는다(처음에는 커널의 네트워크가 꺼져 있었다).
  */
 #include "ui.h"
 #include "battery.h"

@@ -17,7 +17,7 @@
 
 	chosen {
 		/* 320x480 세로 화면에 글자 콘솔. 화면 메모리 드라이버가 뜨기 전 기록은 볼 길이 없다. */
-		bootargs = "console=tty0 loglevel=7 rdinit=/init g_serial.iProduct=iPhone3GS-Linux";
+		bootargs = "console=tty0 loglevel=7 rdinit=/init g_serial.iProduct=iPhone3GS-Linux uio_pdrv_genirq.of_id=generic-uio";
 	};
 
 	cpus {
@@ -172,6 +172,16 @@
 			g-rx-fifo-size = <512>;
 			g-np-tx-fifo-size = <256>;
 			g-tx-fifo-size = <256 32 32 256 256 256>;
+		};
+
+		/*
+		 * 와이파이 칩이 물린 SDIO 컨트롤러(0x80000000). 프로그램이 /dev/mem 으로 다루고, 커널은 34번(VIC1 의 2번, iOS 장치 트리)
+		 * 인터럽트만 /dev/uio0 으로 넘긴다. 클럭이 꺼져 있으니 커널이 레지스터를 읽지 않게 주소를 적지 않는다.
+		 */
+		wifi-irq {
+			compatible = "generic-uio";
+			interrupt-parent = <&vic1>;
+			interrupts = <2>;
 		};
 	};
 };

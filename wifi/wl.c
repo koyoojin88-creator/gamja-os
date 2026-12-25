@@ -7,6 +7,8 @@
  *   wl fw 펌웨어 설정   둘(fetch_ios.sh 가 만든 fw.bin 과 nvram.bin)을 칩의 램에 넣고 CPU 를 풀어 돌기 시작하는지 본다.
  *             끝나면 칩을 다시 리셋에 묶으니 펌웨어는 사라진다. 전파를 내는 명령은 보내지 않는다
  *   wl ask 펌웨어 설정   fw 에 이어 펌웨어에 판·칩 정보·무선 주소를 묻는다. 주소는 설정의 것과 같은지만 찍는다
+ *   wl scan 펌웨어 설정  무선을 켜고 주변 공유기를 찾는다. 공유기가 스스로 알리는 신호를 듣기만 하고 묻는 신호는 보내지 않는다.
+ *             이웃의 것도 들어 있으니 이름과 주소는 찍지 않고 채널별 개수와 세기만 찍는다
  *
  * SDIO 컨트롤러는 0x80000000 이고 레지스터는 SD 협회의 표준(SDHCI 3.0) 그대로다. 클럭 스위치는 0x23 번(0xBF100104)이다.
  * 바로 옆 0x24·0x25 번(0xBF100108·10C)은 끄면 폰이 느려지니 건드리지 않는다.
@@ -43,7 +45,7 @@
 #define IDHIGH	0xFFC
 #define RAMSIZE	0x60000u
 
-enum { ID, RAM, FW, ASK };
+enum { ID, RAM, FW, ASK, SCAN };
 static uint32_t fw[RAMSIZE / 4], nv[1024];	/* 펌웨어와 설정. 64 의 배수로 채워 둔다 */
 static int fw_len, nv_len;
 
@@ -496,15 +498,16 @@ static int get(int ms)
 	return 0;
 }
 
-/* 명령 하나를 보내고 답을 buf 에 받는다. 답의 길이를 돌려준다. 읽기만 한다(설정을 바꾸는 표시는 넣지 않는다) */
-static int ask(const char *what, uint32_t op, void *buf, int len)
+/* 명령 하나를 보내고 답을 buf 에 받는다. 답의 길이를 돌려준다. set 이면 설정을 바꾸는 명령이다 */
+static int call(const char *what, uint32_t op, int set, void *buf, int len)
 {
-	static uint32_t out[128];
+	static uint32_t out[512];
 	static uint8_t seq;
 	static uint16_t id;
 	uint8_t *h = (uint8_t *)out;
 	uint32_t c[4];
-	int n = 12 + 16 + len, i, got;
+	int in = len < 1400 ? len : 1400;	/* 보내는 글은 짧게 자른다. 뒤는 답이 올 빈자리다 */
+	int n = 12 + 16 + in, i, got;
 
 	memset(out, 0, sizeof(out));
 	h[0] = n;
@@ -515,8 +518,8 @@ static int ask(const char *what, uint32_t op, void *buf, int len)
 	h[7] = 12;
 	out[3] = op;
 	out[4] = len;
-	out[5] = (uint32_t)++id << 16;
-	memcpy(out + 7, buf, len);
+	out[5] = (uint32_t)++id << 16 | (set ? 2 : 0);
+	memcpy(out + 7, buf, in);
 	printf("%s\n", what);
 	if (xfer(1, 2, 0, out, (n + 63) & ~63))
 		return -1;
@@ -543,12 +546,135 @@ static int ask(const char *what, uint32_t op, void *buf, int len)
 	return -1;
 }
 
+static int ask(const char *what, uint32_t op, void *buf, int len)
+{
+	return call(what, op, 0, buf, len);
+}
+
+static int set(const char *what, uint32_t op, uint32_t v)
+{
+	return call(what, op, 1, &v, 4) < 0;
+}
+
 /* 이름으로 묻기(명령 262). 이름을 넣은 자리에 답이 온다 */
 static int ask_var(const char *name, void *buf, int len)
 {
 	memset(buf, 0, len);
 	strcpy(buf, name);
 	return ask(name, 262, buf, len);
+}
+
+/* 이름으로 바꾸기(명령 263). 이름 뒤에 값을 붙여 보낸다 */
+static int set_var(const char *name, const void *v, int len)
+{
+	static uint32_t w[64];
+	int n = strlen(name) + 1;
+
+	memcpy(w, name, n);
+	memcpy((char *)w + n, v, len);
+	return call(name, 263, 1, w, n + len) < 0;
+}
+
+/* 칩이 세는 횟수. 앞의 두 칸(판, 길이) 뒤에 보낸 글, 보낸 바이트, 다시 보냄, 보내기 오류, 보낸 관리 글 차례로 온다 */
+static int counters(uint32_t *w, int len)
+{
+	int n = ask_var("counters", w, len);
+
+	if (n < 24)
+		return -1;
+	printf("  판 %u 길이 %u, 보낸 글 %u 바이트 %u 다시 %u 오류 %u 관리 글 %u\n", w[0] & 0xFFFF, w[0] >> 16, w[1], w[2], w[3],
+	       w[4], w[5]);
+	return n;
+}
+
+/*
+ * 주변 공유기 찾기. 차례와 꼴은 iOS 드라이버(iscan)와 같고, 종류를 1(듣기만)로 한다.
+ * 결과가 답 하나에 다 안 들어가면 펌웨어가 멈추고 1 을 준다. 그러면 이어서 하라고(2) 다시 시킨다.
+ */
+static int scan(void)
+{
+	static union { uint32_t w[512]; char s[2048]; uint8_t b[2048]; } a;
+	static uint32_t c0[256], c1[256];
+	static uint8_t seen[256][6];
+	struct { uint32_t version; uint16_t action, zero; uint32_t ssid_len; uint8_t ssid[32], bssid[6], bss_type, scan_type;
+		 int32_t nprobes, active, passive, home; uint32_t channels; } q;
+	int num[256] = { 0 }, best[256], i, j, k, n, off, len, ch, rssi, count = 0, hidden = 0, bad = 0, status = -1, n0, n1;
+
+	memset(&a, 0, sizeof(a));
+	if (ask("나라", 83, &a, 4) > 0)
+		printf("  = %.3s\n", a.s);
+	if (set("듣기만 하기", 49, 1) || set_var("scan_passive_time", &(int){ 110 }, 4))
+		return 1;
+	if (set("켜기", 2, 0) || set("라디오 풀기", 38, 0x10000))
+		return 1;
+	memset(&a, 0, sizeof(a));
+	if (ask("라디오가 막혀 있나", 37, &a, 4) > 0)
+		printf("  = %x\n", a.w[0]);
+	memset(&a, 0, sizeof(a));
+	a.w[0] = 32;
+	if (ask("쓸 수 있는 채널", 217, &a, 132) > 0) {
+		printf("  =");
+		for (i = 0; i < (int)a.w[0] && i < 32; i++)
+			printf(" %u", a.w[1 + i]);
+		printf("\n");
+	}
+	n0 = counters(c0, sizeof(c0));
+
+	memset(&q, 0, sizeof(q));
+	q.version = 1;
+	q.action = 1;
+	memset(q.bssid, 0xFF, 6);
+	q.bss_type = 2;		/* 아무 종류나 */
+	q.scan_type = 1;	/* 듣기만 */
+	q.nprobes = q.active = q.passive = q.home = -1;
+	for (i = 0; i < 20 && status; i++) {
+		if (status != 2 && set_var("iscan", &q, sizeof(q)))
+			return 1;
+		usleep(i ? 1000000 : 3000000);
+		/* 물을 때는 이름 뒤에 빈자리의 크기를 준다: 상태, 크기, 판, 개수 */
+		memset(&a, 0, sizeof(a));
+		strcpy(a.s, "iscanresults");
+		memcpy(a.s + sizeof("iscanresults") + 4, &(uint32_t){ sizeof(a) - 4 }, 4);
+		n = ask("iscanresults", 262, &a, sizeof(a));
+		if (n < 16)
+			return 1;
+		status = a.w[0];
+		printf("  상태 %d 크기 %u 판 %u 개수 %u\n", status, a.w[1], a.w[2], a.w[3]);
+		if (status < 0 || status > 2)
+			return 1;
+		q.action = 2;
+		if (status == 2)
+			continue;
+		for (off = 16, j = 0; j < (int)a.w[3]; j++, off += len) {
+			if (off + 124 > n || (memcpy(&len, a.b + off + 4, 4), len < 124) || len > n - off) {
+				printf("  %d번째 결과의 길이가 이상함\n", j + 1);
+				bad = 1;
+				break;
+			}
+			for (k = 0; k < count && memcmp(seen[k], a.b + off + 8, 6); k++)
+				;
+			if (k < count || count == 256)
+				continue;
+			memcpy(seen[count++], a.b + off + 8, 6);
+			ch = a.b[off + 72];
+			rssi = (int16_t)(a.b[off + 78] | a.b[off + 79] << 8);
+			hidden += !a.b[off + 18] || !a.b[off + 19];
+			if (!num[ch]++ || rssi > best[ch])
+				best[ch] = rssi;
+		}
+	}
+	printf("찾은 공유기 %d개(이름을 숨긴 것 %d개)\n", count, hidden);
+	for (ch = 0; ch < 256; ch++)
+		if (num[ch])
+			printf("  채널 %d: %d개, 가장 센 신호 %ddBm\n", ch, num[ch], best[ch]);
+	n1 = counters(c1, sizeof(c1));
+	printf("그사이 달라진 칸:");
+	for (i = 1; i < n0 / 4 && i < n1 / 4; i++)
+		if (c0[i] != c1[i])
+			printf(" %d:%d", i, (int)(c1[i] - c0[i]));
+	printf("\n");
+	bad |= set("끄기", 3, 0);
+	return bad || status || !count;
 }
 
 static int questions(void)
@@ -659,6 +785,8 @@ static int boot(int mode)
 		shared(token);
 		return !ok;
 	}
+	if (mode == SCAN)
+		return scan();
 	for (i = 0; i < 3; i++) {
 		if (rd(SDIOD + 0x20, &v) || rd(SDIOD + 0x4C, &mail))
 			return 1;
@@ -762,9 +890,10 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	mode = argc == 2 && !strcmp(argv[1], "id") ? ID : argc == 2 && !strcmp(argv[1], "ram") ? RAM :
 	       argc == 4 && !strcmp(argv[1], "fw") ? FW :
-	       argc == 4 && !strcmp(argv[1], "ask") ? ASK : -1;
+	       argc == 4 && !strcmp(argv[1], "ask") ? ASK :
+	       argc == 4 && !strcmp(argv[1], "scan") ? SCAN : -1;
 	if (mode < 0) {
-		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw|ask 펌웨어 설정\n");
+		fprintf(stderr, "쓰는 법: wl id | wl ram | wl fw|ask|scan 펌웨어 설정\n");
 		return 2;
 	}
 	if (mode >= FW) {

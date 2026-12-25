@@ -25,7 +25,7 @@ As of 2026-12-17. This is an early hobby project and does not replace a daily ph
 | Linux 7.3.8 boot, timer, display | works |
 | Home and volume buttons | works |
 | Power button turning the screen off and on | works. The backlight, the display pipeline and the touch chip are switched off too. While the cable is unplugged the USB PHY is off as well, and the CPU drops to half speed at a lower voltage (battery draw 142 mA → 32 mA) |
-| Deep sleep (everything but memory powered off) | experimental, off by default. One night (9 h 17 min) averaged about 0.7 mA and the phone woke with the power button. The phone's own sleep marker has to be loaded from a computer after every boot ([docs/sleep.md](docs/sleep.md)) |
+| Deep sleep (everything but memory powered off) | the phone falls asleep by itself once the screen is off and the cable is out. One night (9 h 17 min) averaged about 0.7 mA and it woke with the power button. It is on only in a bundle built with that phone's own sleep marker ([docs/sleep.md](docs/sleep.md)) |
 | Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time (with the screen off, 157 mA → 112 mA, before the unused clocks and the display pipeline were turned off) |
 | Clocks of unused blocks (SPI, audio, serial, NAND) | turned off at start, saves 5–6 mA |
 | USB to a computer (serial shell, file push) | works |

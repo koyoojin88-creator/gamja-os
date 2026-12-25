@@ -6,7 +6,7 @@
  * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불, 화면 회로, 터치 칩까지).
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
  *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
- *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 기본은 off), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
+ *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 켤 수 있으면 기본이 on), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
  * 커널에 소켓이 없어(NET 꺼짐) 파일 번호를 물려주는 것으로 앱과 잇는다.
  */
 #include "ui.h"
@@ -518,6 +518,19 @@ enum { DEEP_GAP = 5000 };
 static int deep_on, deep_gone;
 static long long deep_at;	/* 다음에 볼 때. 0 이면 보지 않는다 */
 
+static int deep_can(void)
+{
+	return chips && panel && speed && volt && deep_ready();
+}
+
+static void deep_set(int on)
+{
+	deep_on = on && keys >= 0 && deep_can();
+	deep_at = -deep_on;
+	if (on)
+		fprintf(stderr, "깊은 잠 %s\n", deep_on ? "켬" : "켤 수 없음");
+}
+
 static void deep(int try)
 {
 	double s = 0;
@@ -696,13 +709,11 @@ static void command(char *s)
 		cabled = 0;
 		cpu_down();
 	} else if (!strcmp(s, "deep on")) {
-		deep_on = chips && panel && speed && volt && keys >= 0 && deep_ready();
-		deep_at = -deep_on;
-		fprintf(stderr, "깊은 잠 %s\n", deep_on ? "켬" : "켤 수 없음");
+		deep_set(1);
 	} else if (!strcmp(s, "deep off")) {
-		deep_on = 0;
+		deep_set(0);
 	} else if (!strcmp(s, "deep try")) {
-		if (screen_off && chips && panel && speed && volt && deep_ready())
+		if (screen_off && deep_can())
 			deep(1);
 		else
 			fprintf(stderr, "깊은 잠을 해 볼 수 없음\n");
@@ -797,6 +808,7 @@ int main(void)
 		cabled = !chips || battery_power() != 0;
 		cpu_up();			/* 화면을 끈 채 다시 떴을 수도 있다 */
 		lit_up(NULL);
+		deep_set(1);
 		if (chips && !pipe2(tp, O_CLOEXEC | O_NONBLOCK))
 			pthread_create(&t, NULL, touch_thread, &tp[1]);
 	}

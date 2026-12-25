@@ -137,6 +137,8 @@
 			compatible = "apple,s5l8920-cpuidle";
 			reg = <0xbf100000 4>, <0xbf100078 4>;
 			memory-region = <&reset_page>;
+			/* 폰마다 다른 잠 표시. 여기에는 적지 않는다. loader/pack.py 가 로컬 파일로 채운다 */
+			apple,sleep-marker = [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
 		};
 
 		/* 핀 값과 핀 인터럽트가 같은 블록에 있다. 94번(VIC2 의 30번) 한 줄로 온다(iOS 장치 트리). */

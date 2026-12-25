@@ -3,6 +3,8 @@
 # 3GS 리눅스 묶음 빌드.
 #   리눅스(또는 가상머신)에서 돈다. 먼저 os/mkassets.py 와 os/build.sh 를 돌려 둔다.
 #   커널과 busybox 소스 자리는 KERNEL, BUSYBOX 로 바꾼다. 커널 소스는 git 이어야 한다(바뀐 것을 패치로 남긴다).
+#   깊은 잠을 쓰려면 그 폰의 잠 표시 16바이트를 out/sleepkey/sleep-marker.bin 에 둔다(다른 자리면 SLEEP_MARKER). 없으면 깊은 잠 없이 묶는다.
+#   잠 표시는 묶음에만 들어간다. 그 묶음은 남에게 주지 않는다.
 # 결과: out/3gs-linux.bin (로더+장치 트리+zImage), 같은 폴더에 zImage·3gs.dtb·kernel.config 사본.
 set -euo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,7 +60,7 @@ ARCH=arm scripts/kconfig/merge_config.sh -m -O . .config "$P/configs/s5l8920.con
 scripts/config --set-str INITRAMFS_SOURCE "$W/initramfs.list"
 make -s ARCH=arm olddefconfig
 miss=0
-for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL GPIO_S5L8920 KEYBOARD_GPIO INPUT_EVDEV CPU_IDLE ARM_S5L8920_CPUIDLE ARM_CPU_SUSPEND CPU_PM DEVMEM KEXEC SUSPEND PM_SLEEP PM_DEBUG; do
+for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL GPIO_S5L8920 KEYBOARD_GPIO INPUT_EVDEV CPU_IDLE ARM_S5L8920_CPUIDLE ARM_CPU_SUSPEND CPU_PM DEVMEM KEXEC SUSPEND PM_SLEEP STRICT_KERNEL_RWX; do
 	grep -q "^CONFIG_$s=y" .config || { echo "설정 빠짐: $s"; miss=1; }
 done
 grep -q '^# CONFIG_SMP is not set' .config || { echo "SMP 가 켜져 있음"; miss=1; }
@@ -77,7 +79,9 @@ ${X}ld -Ttext=0x41000000 -o "$W/shim.elf" "$W/shim.o"
 ${X}objcopy -O binary "$W/shim.elf" "$W/shim.bin"
 
 step "7. 묶기"
-python3 "$P/loader/pack.py" "$W/shim.bin" "$W/3gs.dtb" arch/arm/boot/zImage "$O/3gs-linux.bin"
+MARK="${SLEEP_MARKER:-$O/sleepkey/sleep-marker.bin}"
+[ -n "${SLEEP_MARKER:-}" ] || [ -f "$MARK" ] || MARK=
+python3 "$P/loader/pack.py" "$W/shim.bin" "$W/3gs.dtb" arch/arm/boot/zImage "$O/3gs-linux.bin" ${MARK:+"$MARK"}
 cp arch/arm/boot/zImage "$W/3gs.dtb" "$O/"
 cp .config "$O/kernel.config"
 sha256sum "$O/3gs-linux.bin"

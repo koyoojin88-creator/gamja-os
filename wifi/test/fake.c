@@ -29,7 +29,7 @@ static uint8_t ram[RAMSIZE], csr[0x20], cccr[0x300];
 static uint32_t reg[0x5000 / 4], win, status, mail;
 static uint8_t want, max, tx, pmk[32];
 static int power, runs, up, linked, kr, ev = -1, ep = -1, ap = -1, cmdfd = -1, armed;
-static int deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, violations;
+static int deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
 
 double now(void)
 {
@@ -246,6 +246,7 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 	} else if (op == 3) {
 		unlink_ap(0);
 		up = 0;
+		stale = 1;
 	} else if (op == 268)
 		memcpy(pmk, d + 4, 32);
 	else if (op == 52)
@@ -270,7 +271,7 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 	a[2] = (flags & 0xFFFF0000) | bad;
 	a[3] = bad ? -23 : 0;
 	put(0, a, 16 + len);
-	if (op != 26)
+	if (op != 26 || stale)		/* 폰의 칩은 무선을 내린 뒤에는 이름을 줘도 아무 말이 없었다 */
 		return;
 	if (!up || !kr)
 		wrong("켜지 않고, 또는 나라 없이 붙으려 함");
@@ -482,7 +483,7 @@ int bus_on(void)
 	memset(cccr, 0, sizeof(cccr));
 	memset(reg, 0, sizeof(reg));
 	head = tail = at = win = status = mail = 0;
-	runs = up = linked = kr = tx = want = max = armed = 0;
+	stale = runs = up = linked = kr = tx = want = max = armed = 0;
 	reg[0] = 0x05264325;
 	*word(SDIOD + 0xFFC) = 0x80D0;
 	*word(ARM + 0xFFC) = 0x8250;

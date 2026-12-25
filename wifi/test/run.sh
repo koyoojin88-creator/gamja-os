@@ -4,7 +4,7 @@
 # 시험마다 /tmp 와 네트워크를 따로 두고 한꺼번에 돌린다. 신호는 어디로도 나가지 않는다. 1분쯤 걸린다.
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"
-ALL="tools basic drop cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
+ALL="tools basic drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
 
 if [ "${1:-}" != --one ]; then
 	B=$(mktemp -d -p /var/tmp); chmod 755 "$B"; trap 'sudo rm -rf "$B"' EXIT
@@ -95,6 +95,9 @@ drop)
 	[ $(($(rx) - n)) -ge 600 ] || fail "답을 기다리는 동안 온 자료를 잃음: $(($(rx) - n))"	# 명령 열다섯 남짓마다 마흔 개
 	png -c 5 -i 0.05 || fail "늦은 답 뒤 핑"; quit_
 	grep -q "버린 글 21$" /tmp/log || fail "엉뚱한 글 21개를 다 버리지 않음" ;;
+again)	# 스스로 끊기를 되풀이한다. 쉬는 시간이 1, 2, 4, 8, 16초로 늘고 8초부터는 칩을 껐다 켠다
+	export WIFI_DROP=1; begin; addr; until_ 50 sh -c '[ $(grep -c "[0-9] 붙음(" /tmp/log) = 6 ]' || fail "여섯 번 못 붙음"
+	png -c 3 -i 0.05 || fail "핑"; [ "$(boots)" = 3 ] || fail "켠 횟수 $(boots)"; quit_ ;;
 cut)
 	begin_
 	f cut; until_ 3 down || fail "깨진 머리를 모름"; until_ 15 up || fail "다시 못 붙음"; png -c 5 -i 0.05 || fail "핑"

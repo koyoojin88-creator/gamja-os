@@ -36,7 +36,9 @@ enum { STOP, BROKEN, LOST, NO_AP, REFUSED, NO_COUNTRY };
 static const char *const why[] = { "그만", "칩과 말이 끊김", "공유기와 끊김", "공유기를 못 찾음", "열쇠가 안 맞음", "나라를 못 바꿈" };
 
 static int tap = -1, stop = -1;
+static int fresh;	/* 칩을 막 켰다. 나라와 붙을 채비를 아직 안 했다 */
 static uint8_t key[68];
+static double drop;	/* WIFI_DROP 초. 시험용: 붙은 지 이만큼 지나면 스스로 끊는다. 0 이면 안 함 */
 static unsigned long sent, unsent;	/* wlan0 에서 칩으로 보낸 글, 너무 길거나 짧아 버린 글 */
 
 static void note(const char *f, ...)
@@ -121,18 +123,28 @@ static int start(void)
 		bus_off();
 		return -1;
 	}
+	fresh = 1;
 	note("칩이 켜짐(%.1f초)", (now() - t) / 1000);
 	return 0;
 }
 
-/* 공유기에 붙는다. 붙었으면 -1, 아니면 까닭 */
+/*
+ * 공유기에 붙는다. 붙었으면 -1, 아니면 까닭.
+ * 끊긴 뒤에는 무선을 켜 둔 채 이름만 다시 준다. 무선을 내리고(명령 3) 나라와 채비부터 다시 하면 칩이 이름을 받고도 아무 알림을 주지 않았다(폰에서 세 번에 세 번).
+ */
 static int join(void)
 {
 	double t = now();
+	int i;
 
-	if (country())
+	if (fresh && country())
 		return broken ? BROKEN : NO_COUNTRY;
-	if (join_ready(key) || join_go(key))
+	if (fresh && join_ready(key))
+		return BROKEN;
+	fresh = 0;
+	for (i = 0; i < 64 && chip_work(0) > 0; i++)	/* 쉬는 동안 온 지난 알림을 새 것으로 읽지 않게 먼저 치운다 */
+		;
+	if (broken || join_go(key))
 		return BROKEN;
 	while (now() - t < 12000 && !(net.linked && net.keyed == 6) && net.named <= 0 && !net.lost) {
 		if (stopped(0))
@@ -153,7 +165,7 @@ static int join(void)
 static int carry(void)
 {
 	uint8_t frame[2048];
-	double heard = now(), full = 0;
+	double heard = now(), full = 0, cut = drop ? now() + drop * 1000 : 0;
 	int called = 0, tries = 0;
 
 	for (;;) {
@@ -191,7 +203,14 @@ static int carry(void)
 			full = full ? now() : 0;
 			continue;
 		}
-		ms = in == MANY || out == MANY ? 0 : full ? STUCK : QUIET;
+		if (cut && now() > cut) {
+			note("시험: 일부러 끊는다");
+			if (set("끊기", 52, 0))
+				return BROKEN;
+			cut = 0;
+			continue;
+		}
+		ms = in == MANY || out == MANY ? 0 : cut ? 200 : full ? STUCK : QUIET;
 		if (p[0].fd < 0)
 			ms = ms ? 2 : 0;
 		else
@@ -221,6 +240,7 @@ int main(int argc, char **argv)
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	chatty = getenv("WIFI_SAY") != NULL;	/* 하는 일을 낱낱이 찍는다. 펌웨어의 기록에 이 폰의 주소가 들 수 있으니 까닭을 찾을 때만 쓴다 */
+	drop = getenv("WIFI_DROP") ? atof(getenv("WIFI_DROP")) : 0;
 	if (argc != 4) {
 		fprintf(stderr, "쓰는 법: wifi 펌웨어 설정 열쇠\n");
 		return 2;
@@ -255,12 +275,9 @@ int main(int argc, char **argv)
 		}
 		if (r == STOP || r == NO_COUNTRY || (r == REFUSED && !worked && ++refused == 2))
 			break;
-		if (on && (set("끊기", 52, 0) | set("끄기", 3, 0)) && broken)
-			on = 0;
-		if (!on || wait >= 8) {		/* 칩과 통신 칩이 전기를 쓰니 오래 쉴 때는 끈다 */
+		on = r == LOST && wait < 8;
+		if (!on)	/* 못 붙었으면 칩을 의심해 처음부터 켠다. 칩과 통신 칩이 전기를 쓰니 오래 쉴 때도 끈다 */
 			bus_off();
-			on = 0;
-		}
 		note("%s. %d초 뒤 다시", why[r], wait);
 		if (stopped(wait * SECOND)) {
 			r = STOP;

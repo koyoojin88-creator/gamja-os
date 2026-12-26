@@ -309,8 +309,8 @@ static uint32_t frame(int i, char side)
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
 	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
-	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 소리를 시작할 때마다 좌우가 갈려(까닭 모름) 아직 확정이 아니다 */
-	return (side == 'L' ? 0 : (side == 'N' ? -v : v) & 0xFFFF) | (side == 'R' ? 0 : (uint32_t)v << 16);
+	/* 아래 16비트가 왼쪽, 위가 오른쪽이다. 갈리지 않는 판으로 열두 번 들어 정했다 */
+	return (side == 'R' ? 0 : v & 0xFFFF) | (side == 'L' ? 0 : (uint32_t)(side == 'N' ? -v : v) << 16);
 }
 
 static int wave(const char *path, char side)
@@ -433,11 +433,22 @@ static int flow(int sec, int hz, char side, int db)
 	d[3] = 0x40000000;
 	d[0] = 0x19;
 	i2s[0x40C / 4] = 0x180FE;
-	i2s[0x400 / 4] = 0x07900101;
+	/* 보내는 버퍼(128바이트)가 다 찬 뒤에 내보낸다. 차는 중에 시작하면 두 바이트가 밀려 좌우가 바뀔 때가 있는 것으로 본다 */
+	uint32_t at0 = d[4];
+	t0 = us();
+	while (d[4] - DATA != 128 && us() - t0 < 2000)
+		;
+	printf("시작 전 버퍼 +%d → +%d(%lld us)\n", (int)(at0 - DATA), (int)(d[4] - DATA), us() - t0);
+	if (d[4] - DATA != 128) {
+		puts("오류: 버퍼가 다 차지 않아 시작하지 않는다");
+		err = 1;
+	} else {
+		i2s[0x400 / 4] = 0x07900101;
+	}
 
 	t0 = us();
 	last = DATA;
-	while (us() - t0 < sec * 1000000LL) {
+	while (!err && us() - t0 < sec * 1000000LL) {
 		uint32_t at = d[4], now = d[0];
 
 		if (now & 0x40000) {

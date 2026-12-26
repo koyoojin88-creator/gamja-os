@@ -71,8 +71,11 @@ int touch_map(void)
 	close(fd);
 	if (i2c_lock < 0)
 		i2c_lock = open("/tmp/pmu.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-	return (clk[0x78 / 4 + 0xA] & 0xF) == 0xF ? 0 : -1;	/* SPI1 클럭이 꺼져 있으면 읽다가 멈출 수 있다 */
+	return 0;
 }
+
+/* 터치 칩과 말하는 SPI1 의 클럭(0x0A). 꺼진 채 레지스터를 읽으면 멈출 수 있어 건드리기 전에 본다. 전원 칩은 핀으로 다뤄 이 클럭과 상관없다 */
+static int spi_on(void) { return (clk[0x78 / 4 + 0xA] & 0xF) == 0xF; }
 
 /* ---- 전원 칩: i2c0 을 손으로 흔든다(주소 0x74) ---- */
 #define H spin(20)
@@ -312,7 +315,10 @@ enum { CTRL = 0, CFG = 1, STATUS = 2, SPIN = 3, TXD = 4, RXD = 8, DIV = 12, RXCN
 
 void touch_regs(const char *t)
 {
-	printf("%s: CTRL %x CFG %x STATUS %x PIN %x DIV %x RXCNT %x DELAY %x TXCNT %x\n", t, spi[CTRL], spi[CFG], spi[STATUS],
+	if (!spi_on())
+		printf("%s: 클럭이 꺼져 있어 읽지 않음\n", t);
+	else
+		printf("%s: CTRL %x CFG %x STATUS %x PIN %x DIV %x RXCNT %x DELAY %x TXCNT %x\n", t, spi[CTRL], spi[CFG], spi[STATUS],
 	       spi[SPIN], spi[DIV], spi[RXCNT], spi[DELAY], spi[TXCNT]);
 	printf("GPIO: SCL %x SDA %x CS %x RST %x ATN %x\n", gpio[SCL], gpio[SDA], gpio[CS], gpio[RST], gpio[ATN]);
 }
@@ -323,6 +329,11 @@ int touch_talk(const uint8_t *tx, uint8_t *rx, int n, int divider)
 	uint32_t cfg = 0x18 | 0x20 | 0x4000 | (t_mode == 3 ? 6 : 0);	/* 주인 쪽, 인터럽트 방식, 24MHz */
 	int s = 0, r = 0;
 
+	if (!spi_on()) {
+		if (rx)
+			memset(rx, 0, n);
+		return -1;
+	}
 	spi[CTRL] = 0;
 	spi[DIV] = divider;
 	spi[SPIN] = 2;

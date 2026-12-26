@@ -11,7 +11,7 @@ typedef struct { int id, state, x, y; } Finger;	/* x·y 는 칩 좌표 그대로
 
 extern int t_verbose, t_mode, t_fast, t_slow;	/* 기록 찍기, SPI 모드(0·3), 펌웨어 속도 나누기, 보통 속도 나누기(24MHz 를 나눈다) */
 
-int  touch_map(void);				/* 레지스터 자리 잡기. 0 이면 됨 */
+int  touch_map(void);				/* 레지스터 자리 잡기. 0 이면 됨. 터치 칩의 클럭이 꺼져 있어도 전원 칩은 쓸 수 있다 */
 int  touch_power(int on);			/* 전원·클럭. 0 이면 됨 */
 void touch_reset(void);
 int  touch_boot(const char *dir);		/* 전원부터 펌웨어·보정값·실행까지. 0 이면 됨 */

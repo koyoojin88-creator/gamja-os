@@ -577,7 +577,11 @@ int unglue(void)
 	return set_var("bus:txglom", &(int){ 0 }, 4);
 }
 
-/* 공유기에 붙을 채비. 순서는 docs/hardware.md '공유기에 붙는 순서'. key 는 key.py 가 만든 68바이트다: 이름 길이 4, 이름 32, 열쇠 32 */
+/*
+ * 공유기에 붙을 채비. 순서는 docs/hardware.md '공유기에 붙는 순서'. key 는 key.py 가 만든 68바이트다: 이름 길이 4, 이름 32, 열쇠 32.
+ * 절전 2 는 할 말이 없으면 칩이 무선을 재우고 일이 생기면 바로 깨는 것이다(리눅스의 PM_FAST, iOS 도 같은 명령을 쓴다).
+ * 펌웨어의 처음 값 0 으로 두면 붙어서 쉬기만 해도 55mA 를 더 쓴다. 속도와 응답은 그대로였다.
+ */
 int join_ready(const uint8_t *key)
 {
 	static const uint8_t want[] = { 0, 3, 5, 6, 7, 11, 12, 16, 46 };
@@ -588,7 +592,7 @@ int join_ready(const uint8_t *key)
 		mask[want[i] / 8] |= 1 << want[i] % 8;
 	memcpy(pmk + 4, key + 36, 32);
 	bad = unglue() || set_var("sup_wpa", &(int){ 1 }, 4) || set_var("event_msgs", mask, 16) ||
-	      set("켜기", 2, 0) || set("라디오 풀기", 38, 0x10000) || set("망 종류", 20, 1) || set("인증", 22, 0) ||
+	      set("켜기", 2, 0) || set("절전", 86, 2) || set("라디오 풀기", 38, 0x10000) || set("망 종류", 20, 1) || set("인증", 22, 0) ||
 	      set("규격 WPA2", 165, 0x80) || set("암호 AES", 134, 4) || call("열쇠", 268, 1, pmk, 68) < 0 ||
 	      set_var("sup_wpa_tmo", &(int){ 6000 }, 4);
 	explicit_bzero(pmk, sizeof(pmk));

@@ -20,7 +20,7 @@ double now(void);		/* ms */
 extern int chatty;		/* 1 이면 하는 일을 낱낱이 찍는다(wl). chip.c 에 있다 */
 #define say(...)	do { if (chatty) printf(__VA_ARGS__); } while (0)
 
-/* 조건이 될 때까지 ms 동안만 기다린다 */
-#define WAIT(ms, cond) ({ double end_ = now() + (ms); int ok_; while (!(ok_ = !!(cond)) && now() < end_) usleep(50); ok_ || (cond); })
+/* 조건이 될 때까지 ms 동안만 기다린다. 64바이트가 오가는 데 0.02ms 쯤이라 처음 0.2ms 는 자지 않고 본다. 자면 묶음마다 0.1ms 넘게 늦는다 */
+#define WAIT(ms, cond) ({ double t_ = now(), n_; int ok_; while (!(ok_ = !!(cond)) && (n_ = now()) < t_ + (ms)) if (n_ > t_ + 0.2) usleep(50); ok_ || (cond); })
 
 #endif

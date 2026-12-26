@@ -29,7 +29,7 @@ static uint8_t ram[RAMSIZE], csr[0x20], cccr[0x300];
 static uint32_t reg[0x5000 / 4], win, status, mail;
 static uint8_t want, max, tx, pmk[32];
 static int power, runs, up, linked, kr, ev = -1, ep = -1, ap = -1, cmdfd = -1, armed;
-static int glue = 1, deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
+static int glue = 1, pm, deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
 
 double now(void)
 {
@@ -255,6 +255,8 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 		a[4] = -40;
 	else if (op == 162)
 		a[4] = up;
+	else if (op == 86)
+		pm = d[0];
 	else if (op == 98)
 		a[4] = 0x14E4;
 	else if (op == 217)
@@ -279,6 +281,8 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 		return;
 	if (!up || !kr)
 		wrong("켜지 않고, 또는 나라 없이 붙으려 함");
+	if (pm != 2)
+		wrong("절전을 켜지 않고 붙으려 함");
 	if (linked)
 		wrong("붙은 채로 또 붙으려 함");
 	if (absent) {
@@ -383,6 +387,7 @@ static void boot_fw(void)
 	}
 	*word(RAMSIZE - 4) = 0;
 	runs = glue = 1;
+	pm = 0;
 	max = WINDOW;
 	mail = 0x00040008;
 	status |= 0x80;

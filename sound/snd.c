@@ -5,7 +5,11 @@
  *   snd show        지금 값만 읽는다(리셋 핀, 자료 핀, 클럭 스위치, 켜져 있으면 PWM)
  *   snd id [횟수]   리셋을 풀고 칩 번호 세 바이트를 읽은 뒤 리셋 핀을 처음 값으로 되돌린다. 클럭은 켜지 않는다
  *   snd held        리셋을 풀지 않고 불러 본다. 답이 없어야 맞다(핀은 건드리지 않는다)
- *   snd idclk [횟수] 위와 같고, 읽는 동안만 6MHz 를 낸다(PWM 2번). 진동 모터가 쓰는 0번은 건드리지 않는다
+ *   snd mclk        6MHz(PWM 2번)를 잠깐 켜고 어느 핀이 흔들리는지 찾는다. 칩은 리셋에 묶어 둔다
+ *   snd on          칩을 iOS 순서대로 켠다. 스피커와 수화기는 끄고 이어폰은 음소거한 채라 소리가 나지 않는다
+ *   snd dump        칩의 레지스터 0x00~0x7F
+ *   snd off         칩을 리셋에 묶고 6MHz 를 멈추고 클럭 스위치를 끈다. on 뒤에는 꼭 부른다
+ * PWM 0번은 진동 모터가 쓰니 건드리지 않는다.
  */
 #include <fcntl.h>
 #include <signal.h>
@@ -77,6 +81,137 @@ static int rd(int chip, int r, uint8_t *b, int n)
 	return ok;
 }
 
+static int wr(int r, int v)
+{
+	int ok;
+
+	flock(lock, LOCK_EX);
+	st();
+	ok = wbyte(CODEC << 1);
+	ok += wbyte(r);
+	ok += wbyte(v);
+	sp();
+	spin(200);
+	flock(lock, LOCK_UN);
+	return ok == 3;
+}
+
+static int get(int r)
+{
+	uint8_t v;
+
+	return rd(CODEC, r, &v, 1) == 3 ? v : -1;
+}
+
+/* 6MHz. 멈출 때는 이 통로의 제어 값과 클럭 스위치를 0 으로 둔다(둘 다 감자 OS 에서 처음부터 꺼져 있다) */
+static void mclk(int on)
+{
+	if (on) {
+		clk[G_PWM] |= 0xF;
+		spin(100);
+		printf("PWM 처음 값: 0번 제어 %08x, 2번 %08x %08x 제어 %08x\n", pwm[6], pwm[4], pwm[5], pwm[8]);
+		pwm[4] = 2, pwm[5] = 2, pwm[8] = 0x4003;	/* 24MHz 를 센다고 보고 절반씩 */
+	} else if ((clk[G_PWM] & 0xF) == 0xF) {
+		pwm[8] = 0;
+		spin(100);
+		clk[G_PWM] &= ~0xF;
+	}
+}
+
+#define PINS 368
+static void moves(int *n)
+{
+	for (int p = 0; p < PINS; p++) {
+		int a = pin(p);
+
+		n[p] = 0;
+		for (int i = 0; i < 1500; i++) {
+			int b = pin(p);
+
+			n[p] += a != b;
+			a = b;
+		}
+	}
+}
+
+static int findclk(void)
+{
+	static int before[PINS], during[PINS], after[PINS];
+
+	moves(before);
+	mclk(1);
+	spin(1000);
+	moves(during);
+	mclk(0);
+	moves(after);
+	for (int p = 0; p < PINS; p++)
+		if (before[p] || during[p] || after[p])
+			printf("핀 %x.%d (%08x): 끔 %d, 켬 %d, 끔 %d\n", p >> 3, p & 7, gpio[p], before[p], during[p], after[p]);
+	return 0;
+}
+
+/* 켜는 순서. 마스크가 FF 면 통째로 쓴다. 근거는 docs/hardware.md '소리' */
+static const struct { uint8_t r, m, v; } up[] = {
+	{ 0x07, 0x05, 0x05 },	/* iOS 순서에는 없다. 스피커와 수화기를 먼저 꺼 둔다 */
+	{ 0x20, 0x80, 0x80 },	/* 이것도 없다. 스피커 음소거 */
+	{ 0x06, 0x80, 0x00 }, { 0x0A, 0x3F, 0x00 }, { 0x1B, 0x40, 0x40 }, { 0x10, 0x80, 0x00 },
+	{ 0x22, 0xFF, 0xC4 }, { 0x24, 0xFF, 0xC4 },	/* 이어폰과 라인 출력. 비트 7 이 음소거 */
+	{ 0x06, 0x01, 0x00 }, { 0x07, 0x0A, 0x00 }, { 0x0C, 0xFF, 0x93 }, { 0x10, 0x80, 0x80 },
+	{ 0x1B, 0x05, 0x05 }, { 0x11, 0x04, 0x04 }, { 0x41, 0x18, 0x18 },
+	{ 0x00, 0xFF, 0x99 }, { 0x7E, 0xFF, 0xA6 }, { 0x7F, 0xFF, 0x6B }, { 0x00, 0xFF, 0x00 },
+	{ 0x26, 0x03, 0x01 }, { 0x27, 0x03, 0x03 },
+};
+#define N_UP (int)(sizeof(up) / sizeof(*up))
+
+static void off(void) { pin_out(RST, 0); mclk(0); }
+
+static int on(void)
+{
+	int want[128], bad = 0;
+
+	if (gpio[RST] & 1) {
+		puts("칩이 이미 풀려 있다. off 부터 부른다");
+		return 1;
+	}
+	memset(want, -1, sizeof(want));
+	pin_out(RST, 0);
+	spin(10000);
+	pin_out(RST, 1);
+	spin(1000);
+	printf("05 = %02x\n", get(0x05));
+	mclk(1);
+	for (int i = 0; i < N_UP; i++) {
+		int r = up[i].r, m = up[i].m, o = get(r), v = (o & ~m & 0xFF) | up[i].v;
+
+		if (o < 0 || !wr(r, v)) {
+			printf("%d번째(%02x)에서 답이 없다. 끈다\n", i, r);
+			off();
+			return 1;
+		}
+		if (r != 0x7E && r != 0x7F)
+			want[r] = v;
+	}
+	spin(75000);
+	for (int r = 0; r < 128; r++) {
+		int v;
+
+		if (want[r] < 0)
+			continue;
+		v = get(r);
+		if (v != want[r])
+			bad++;
+		printf("%02x: 쓴 값 %02x, 읽은 값 %02x%s\n", r, want[r], v, v == want[r] ? "" : "  다름");
+	}
+	printf("켬. 다른 칸 %d, 05 = %02x\n", bad, get(0x05));
+	return 0;
+}
+
+static void dump(void)
+{
+	for (int r = 0; r < 128; r++)
+		printf("%02x%s", get(r) & 0xFF, r % 16 == 15 ? "\n" : " ");
+}
+
 static void show(void)
 {
 	uint8_t v = 0;
@@ -89,31 +224,21 @@ static void show(void)
 	printf("전원 칩 06 = %d차례 답, %02x\n", a, v);
 }
 
-static int id(int withclk)
+static int id(void)
 {
-	uint32_t rst = gpio[RST], gate = clk[G_PWM], p[3];
+	uint32_t rst = gpio[RST];
 	uint8_t b[3] = { 0 }, v = 0;
 	int a, q;
 
-	if (withclk) {
-		clk[G_PWM] = gate | 0xF;
-		spin(100);
-		p[0] = pwm[4], p[1] = pwm[5], p[2] = pwm[8];
-		pwm[4] = 2, pwm[5] = 2, pwm[8] = 0x4003;	/* 24MHz 를 센다고 보고 절반씩 */
-	}
 	pin_out(RST, 0);
 	spin(10000);
 	pin_out(RST, 1);
 	spin(1000);
 	a = rd(CODEC, 0x81, b, 3);
 	gpio[RST] = rst;
-	if (withclk) {
-		pwm[8] = p[2], pwm[4] = p[0], pwm[5] = p[1];
-		clk[G_PWM] = gate;
-	}
 	q = rd(PMU, 0x06, &v, 1);
-	printf("%d차례 답, %02x %02x %02x %s | 전원 칩 %d차례 답, %02x | 리셋 핀 %08x, 2D %08x\n", a, b[0], b[1], b[2],
-	       a == 3 && b[0] == 0x42 && b[1] == 0xA6 && b[2] >> 4 == 1 ? "맞음" : "아님", q, v, gpio[RST], clk[G_PWM]);
+	printf("%d차례 답, %02x %02x %02x %s | 전원 칩 %d차례 답, %02x | 리셋 핀 %08x\n", a, b[0], b[1], b[2],
+	       a == 3 && b[0] == 0x42 && b[1] == 0xA6 && b[2] >> 4 == 1 ? "맞음" : "아님", q, v, gpio[RST]);
 	return a == 3;
 }
 
@@ -141,9 +266,17 @@ int main(int c, char **a)
 		printf("리셋 핀 %08x 인 채: %d차례 답, %02x %02x %02x\n", gpio[RST], k, b[0], b[1], b[2]);
 		return 0;
 	}
-	if (strcmp(a[1], "id") && strcmp(a[1], "idclk"))
+	if (!strcmp(a[1], "mclk"))
+		return findclk();
+	if (!strcmp(a[1], "on"))
+		return on();
+	if (!strcmp(a[1], "dump"))
+		return dump(), 0;
+	if (!strcmp(a[1], "off"))
+		return off(), show(), 0;
+	if (strcmp(a[1], "id"))
 		return 2;
 	for (int i = 0; i < n; i++)
-		ok += id(!strcmp(a[1], "idclk"));
+		ok += id();
 	return ok != n;
 }

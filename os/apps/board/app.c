@@ -3,19 +3,31 @@
  * 책상 전광판. 컴퓨터가 /tmp/board.txt 에 넣어 주는 값을 읽어 그린다(보기: board-demo.sh).
  * 시계와 버스 남은 시간은 폰이 스스로 계산한다. 카드는 12초마다 넘어가고 쓸어넘기거나 누르거나 볼륨 버튼으로도 넘긴다.
  *
+ * 와이파이로도 받는다. /tmp/board.url 에 주소(http://…)를 한 줄 넣어 두면, 이 앱이 앞에 있고 와이파이가 이어진 동안 1분마다 같은 글을 받아 온다.
+ *
  * 줄 형식은 탭으로 나눈 칸이다. 카드 하나는 CARD 줄과 그 뒤에 오는 줄들이다.
  *   TIME 보낸시각(초) / WX 하늘 최저 최고 비% 회사08시 회사18시 / HOME 온도 습도 잰시각(초) / FOOT 바닥글
  *   CARD 제목 / BUS 이름 시각들(빈칸으로) 내일첫차 / BIG ok|bad 글 / P 글(접어서) / SUB 작은 글(접어서)
  *   EV 때 글 / Q 이름 값 변화 up|down|flat
  */
+#include "../../net.h"
 #include "../../ui.h"
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #define SRC "/tmp/board.txt"
+#define URL "/tmp/board.url"
+#define NEW "/tmp/board.new"	/* 받는 중인 글. 다 받은 뒤에 SRC 로 바꿔 끼운다 */
+#define EVERY 60		/* 값이 이 초보다 묵으면 받아 온다 */
+#define AGAIN 10000		/* 못 받았으면 이 밀리초 뒤에 다시 */
+#define GIVEUP 15000		/* 이 밀리초 안에 못 받으면 그만둔다 */
 #define TURN 12000		/* 카드 넘김 간격(밀리초) */
 #define STALE 900		/* 컴퓨터가 5분마다 보내므로 15분 넘게 안 오면 묵은 값이다 */
 #define C_UP  0xFFFF6B6B
@@ -87,8 +99,61 @@ static void load(void)
 	cur = 0;
 }
 
+/* 받은 글이 온전하면 바꿔 끼우고, 폰 시계가 3초 넘게 어긋났으면 맞춘다 */
+static void take(void)
+{
+	static char b[sizeof(text)];
+	struct timespec t = { 0 };
+	long off;
+	int n = ui_read_file(NEW, b, sizeof(b));
+
+	if (n <= 0 || b[n - 1] != '\n' || sscanf(b, "TIME\t%ld", &off) != 1 || rename(NEW, SRC))
+		return;
+	t.tv_sec = off;
+	off -= time(NULL);
+	if (off > 3 || off < -3)
+		clock_settime(CLOCK_REALTIME, &t);
+}
+
+static void fetch(void)
+{
+	static pid_t pid;
+	static long long at;		/* 도는 중이면 띄운 때, 아니면 다시 해 볼 때 */
+	char url[256];
+	long age = time(NULL) - sent;
+	Net net;
+	int st;
+
+	if (pid > 0) {
+		if (!waitpid(pid, &st, WNOHANG)) {
+			if (ui_ms() - at > GIVEUP)
+				kill(pid, SIGKILL);
+			return;
+		}
+		pid = 0;
+		at = ui_ms() + AGAIN;
+		if (WIFEXITED(st) && !WEXITSTATUS(st))
+			take();
+		return;
+	}
+	if ((age >= 0 && age < EVERY) || ui_ms() < at || ui_read_file(URL, url, sizeof(url)) <= 0)
+		return;
+	url[strcspn(url, "\r\n")] = 0;
+	net_look(&net);
+	if (net.state != NET_ON || strncmp(url, "http://", 7))
+		return;
+	at = ui_ms();
+	pid = fork();
+	if (pid)
+		return;
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	execlp("wget", "wget", "-q", "-T", "5", "-O", NEW, url, NULL);
+	_exit(127);
+}
+
 static void tick(void)
 {
+	fetch();
 	load();
 	if (cards && ui_ms() > turn_at) {
 		if (turn_at)

@@ -54,6 +54,28 @@ if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
 	for i in $(seq -w 1 "$(grep -c ^CARD "$O/board.txt")"); do c "shot $S/b$i.ppm" 0.3; c "key next" 0.8; done
 fi
+# 전광판이 와이파이로 값을 받아 오는 것: 앱이 뒤에 있으면 쉼 → 받음 → 깨진 글과 오류는 버림 → 와이파이가 없으면 쉼
+cat > /tmp/board-srv.py <<'E'
+import http.server, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        m = open("/tmp/board-mode").read().strip(); open("/tmp/board-hits", "a").write(m + "\n")
+        b = f"TIME\t{int(time.time()) - (100 if m == 'old' else 0)}\nCARD\t{m}\nP\t와이파이로 받은 글\n".encode()
+        s.send_response(500 if m == "err" else 200); s.end_headers(); s.wfile.write(b[:-3] if m == "cut" else b"<html>\n" if m == "html" else b)
+    def log_message(s, *a): pass
+http.server.HTTPServer(("127.0.0.1", 8436), H).serve_forever()
+E
+no() { echo "전광판 시험 실패: $*"; cat /tmp/board-hits; FAIL=1; }
+got() { grep -q "^CARD	$1$" /tmp/board.txt || no "$2"; }
+: > /tmp/board-hits; echo old > /tmp/board-mode; python3 /tmp/board-srv.py & B=$!
+sudo ip link add wlan0 type dummy; sudo ip addr add 10.9.0.2/24 dev wlan0; sudo ip link set wlan0 up; sudo ip route add default via 10.9.0.1 dev wlan0 metric 9999
+printf 'TIME\t1\nCARD\tusb\nP\tx\n' > /tmp/board.txt; echo "http://127.0.0.1:8436/x" > /tmp/board.url
+c "key home" 1.5; [ -s /tmp/board-hits ] && no "뒤에 있는데 받음"
+c "launch board" 2; got old "못 받음"; c "shot $S/b-wifi.ppm"
+for m in cut html err; do echo $m > /tmp/board-mode; sleep 11; grep -q "^$m$" /tmp/board-hits || no "$m: 다시 안 물음"; got old "$m 을 받아들임"; done
+echo new > /tmp/board-mode; sleep 11; got new "다시 못 받음"; n=$(wc -l < /tmp/board-hits); sleep 11; [ "$(wc -l < /tmp/board-hits)" = "$n" ] || no "1분이 안 됐는데 또 받음"
+sudo ip link del wlan0; printf 'TIME\t1\nCARD\tusb\nP\tx\n' > /tmp/board.txt; sleep 11; got usb "와이파이가 없는데 받음"
+kill $B; rm -f /tmp/board.url /tmp/board.new /tmp/board-*; [ $FAIL = 0 ] && echo "전광판 받기 시험 통과"
 kill -0 $W && echo "화면 관리자 살아 있음"; ps -o rss=,args= --ppid $W
 c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"

@@ -126,6 +126,8 @@ python3 -I port/boot/sh3gs.py 'uname -a'
 sh os/apps/board/board-demo.sh > out/board.txt && python3 -I port/boot/sh3gs.py --push out/board.txt /tmp/board.txt
 ```
 
+전광판은 와이파이로도 값을 받는다. 폰의 `/tmp/board.url` 에 `http://` 주소를 한 줄 넣어 두면, 전광판이 앞에 떠 있고 와이파이가 이어진 동안 1분마다 같은 형식의 글을 받아 온다. 글의 첫 줄은 `TIME` 과 지금 시각(초)이어야 하고, 폰 시계도 그것에 맞춘다. 값을 주는 서버는 이 저장소에 없다. 암호화하지 않으니 집 안에서만 쓴다.
+
 ## 앱 만들기
 
 `os/apps/<이름>/` 에 `app.c` 와 화면에 나올 이름을 적은 `name` 을 둔다. `os/build.sh` 가 폴더를 찾아 짓는다.

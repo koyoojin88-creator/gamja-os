@@ -8,6 +8,8 @@
  *   snd mclk        6MHz(PWM 2번)를 잠깐 켜고 어느 핀이 흔들리는지 찾는다. 칩은 리셋에 묶어 둔다
  *   snd on          칩을 iOS 순서대로 켠다. 스피커와 수화기는 끄고 이어폰은 음소거한 채라 소리가 나지 않는다
  *   snd dump        칩의 레지스터 0x00~0x7F
+ *   snd dma         DMA 통로들의 상태를 읽기만 한다
+ *   snd flow [초] [표본 속도]  무음 자료를 고리로 이어 I2S 0번으로 내보내며 속도를 잰다. 칩이 켜져 있든 묶여 있든 음소거는 건드리지 않는다
  *   snd off         칩을 리셋에 묶고 6MHz 를 멈추고 클럭 스위치를 끈다. on 뒤에는 꼭 부른다
  * PWM 0번은 진동 모터가 쓰니 건드리지 않는다.
  */
@@ -24,6 +26,7 @@
 
 typedef volatile uint32_t reg;
 static reg *gpio, *clk, *pwm;
+static int mem;
 static int lock;
 
 #define PIN(port, n) (8 * 0x##port + (n))
@@ -242,6 +245,160 @@ static int id(void)
 	return a == 3;
 }
 
+/* ---- 자료 흘리기: 메모리 → CDMA 통로 0x15 → I2S 0번 ---- */
+#define CH 0x15
+#define G(n) (0x78 / 4 + (n))
+#define RING 0x4FE00000u	/* 화면 메모리 뒤, 커널이 비켜 둔 자리(장치 트리의 framebuffer_mem) */
+#define DATA (RING + 0x1000)
+#define SEGS 8
+#define SEG 4096
+
+static reg *map(uint32_t at, int n)
+{
+	void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, mem, at);
+
+	return p == MAP_FAILED ? NULL : p;
+}
+
+/* DMA 의 클럭 스위치(0x25)는 읽기만 한다. 끄거나 고쳐 쓰면 폰 전체가 느려진다 */
+static int dma_ok(void) { return (clk[G(0x25)] & 0xF) == 0xF; }
+
+static int dma_show(void)
+{
+	if (!dma_ok())
+		return puts("DMA 클럭이 꺼져 있다"), 1;
+	for (int n = 1; n <= 0x1B; n++) {
+		reg *d = map(0x87000000 + n * 0x1000, 4096);
+
+		if (!d)
+			return 1;
+		if (n == CH || d[0] || d[5])
+			printf("통로 %02x: %08x %08x %08x %08x %08x %08x %08x\n", n, d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+		munmap((void *)d, 4096);
+	}
+	return 0;
+}
+
+static void dma_idle(reg *d) { d[0] = 2; d[0] = d[0] | 0x18; }
+
+static int flow(int sec, int hz)
+{
+	reg *d = map(0x87000000 + CH * 0x1000, 4096), *cx = map(0x84300000, 0x5000), *rt = map(0x84400000, 4096), *i2s = map(0x84500000, 4096);
+	reg *ring = map(RING, 0x1000 + SEGS * SEG);
+	uint32_t pin0 = gpio[DOUT], g18 = clk[G(0x18)], g04 = clk[G(4)], last, st = 0;
+	long long t0, t1 = 0, total = 0, stuck = 0;
+	int err = 0, n = 0;
+
+	if (!d || !cx || !rt || !i2s || !ring || !dma_ok())
+		return puts("자리를 못 열었거나 DMA 클럭이 꺼져 있다"), 1;
+	if (d[0] & 0x10000) {	/* 비트 16 은 도는 중, 17 은 멈춤. 켠 뒤 한 번도 안 쓴 통로는 둘 다 0 이다 */
+		printf("통로가 쓰이고 있다(%08x). 시작하지 않는다\n", d[0]);
+		return 1;
+	}
+	for (int i = 0; i < SEGS * SEG / 4; i++)
+		ring[0x400 + i] = 0;
+	for (int i = 0; i < SEGS; i++) {
+		reg *e = ring + i * 8;
+
+		e[0] = RING + (i + 1) % SEGS * 32, e[1] = 3, e[2] = DATA + i * SEG, e[3] = SEG;
+		e[4] = e[5] = e[6] = e[7] = 0;
+	}
+	__sync_synchronize();
+
+	/* 클럭 스위치와 묶음 */
+	clk[G(0x18)] = g18 | 0xF;
+	clk[G(4)] = g04 | 0xF;
+	spin(100);
+	printf("켜기 전 묶음 %08x %08x %08x %08x, 잇기 %08x, I2S %08x %08x %08x\n", cx[0x1000], cx[5], cx[6], cx[7], rt[0], i2s[0x100], i2s[0x101], i2s[0x103]);
+	fflush(stdout);
+	cx[0x4000 / 4] = 7;
+	/* 표본 클럭 = 표본 속도 x 64, 기준은 PLL 1번 162MHz */
+	cx[0x18 / 4] = 2 * 64 * hz;
+	cx[0x1C / 4] = 2 * 64 * hz - 162000000;
+	cx[0x14 / 4] = 0xD00;
+	/* I2S 준비 */
+	i2s[0x400 / 4] = 0;
+	i2s[0x408 / 4] = 0x78057805;
+	i2s[0x40C / 4] = 0;
+	i2s[0x418 / 4] = 0xFC0008;
+	i2s[0x41C / 4] = 0x400008;
+	i2s[0x420 / 4] = 0x248;
+	i2s[0x800 / 4] = 0x103;
+	i2s[0x808 / 4] = 0x20F;
+	i2s[0x810 / 4] = 0xC3200020;
+	gpio[DOUT] = 0x230;	/* 옆의 17.1·17.2 와 같은 제 기능 */
+	i2s[0x40C / 4] = 0x80FF;
+	i2s[0x400 / 4] = 0x100000;
+	i2s[0x404 / 4] = 0;
+	/* DMA 통로를 I2S 0번의 내보내기로 잇는다 */
+	rt[0] = 0x10002;
+	/* 시작: 버퍼를 비워 둔 채 DMA 를 켜고, 그다음에 연다 */
+	i2s[0x40C / 4] = 0x80FF;
+	i2s[0x400 / 4] = 0x05100000;
+	i2s[0x404 / 4] = ~1u;
+	if (!(d[0] & 0x30000))
+		dma_idle(d);
+	d[1] = 0xA6;
+	d[2] = 0x84500000;
+	d[5] = RING;
+	d[3] = 0x40000000;
+	d[0] = 0x19;
+	i2s[0x40C / 4] = 0x180FE;
+	i2s[0x400 / 4] = 0x07900101;
+
+	t0 = us();
+	last = DATA;
+	while (us() - t0 < sec * 1000000LL) {
+		uint32_t at = d[4], now = d[0];
+
+		if (now & 0x40000) {
+			printf("DMA 오류 %08x, 까닭 %08x\n", now, d[6]);
+			err = 1;
+			break;
+		}
+		if (at >= DATA && at < DATA + SEGS * SEG && at != last) {
+			total += (at - last + SEGS * SEG) % (SEGS * SEG);
+			last = at;
+			t1 = us();
+			n++;
+		} else if (us() - (t1 ? t1 : t0) > 300000) {
+			stuck = 1;
+			break;
+		}
+		if (i2s[0x404 / 4] & 1 && !st)
+			st = i2s[0x404 / 4], printf("%lld us 뒤 자료가 제때 오지 않았다는 표시 %08x\n", us() - t0, st);
+		usleep(2000);
+	}
+	printf("DMA %08x %08x %08x %08x %08x %08x %08x, I2S 상태 %08x\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6], i2s[0x404 / 4]);
+	if (stuck)
+		puts("자료가 나아가지 않는다");
+	if (n > 1)
+		printf("%lld 바이트, %lld us, 1초에 %.1f 바이트 = 네 바이트씩 %.1f 번\n", total, t1 - t0, total * 1e6 / (t1 - t0), total * 1e6 / (t1 - t0) / 4);
+
+	/* 멈춤 */
+	i2s[0x40C / 4] = 0x80FF;
+	i2s[0x400 / 4] = 0x05100000;
+	d[0] = d[0] | 4;
+	t0 = us();
+	while (!(d[0] & 0x200000) && us() - t0 < 100000)
+		;
+	printf("멈춤 %s(%lld us)\n", d[0] & 0x200000 ? "됨" : "답 없음", us() - t0);
+	dma_idle(d);
+	d[0] = d[0] | 0x180000;	/* 남은 알림을 지운다 */
+	rt[0] = 0;
+	i2s[0x400 / 4] = 0;
+	i2s[0x800 / 4] = 3;
+	i2s[0x808 / 4] = 0xF;
+	i2s[0x810 / 4] = 0x13000040;
+	cx[0x14 / 4] = 0;
+	gpio[DOUT] = pin0;
+	spin(100);
+	clk[G(4)] = g04;
+	clk[G(0x18)] = g18;
+	printf("끝 상태 %08x, 스위치 04 %08x 18 %08x, 핀 %08x\n", d[0], clk[G(4)], clk[G(0x18)], gpio[DOUT]);
+	return err || stuck;
+}
+
 int main(int c, char **a)
 {
 	static const uint32_t at[3] = { 0x83000000, 0xBF100000, 0x83500000 };
@@ -249,6 +406,7 @@ int main(int c, char **a)
 	int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), n = c > 2 ? atoi(a[2]) : 1, ok = 0;
 	sigset_t all;
 
+	mem = fd;
 	lock = open("/tmp/pmu.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (c < 2 || fd < 0 || lock < 0)
 		return 2;
@@ -272,6 +430,10 @@ int main(int c, char **a)
 		return on();
 	if (!strcmp(a[1], "dump"))
 		return dump(), 0;
+	if (!strcmp(a[1], "dma"))
+		return dma_show();
+	if (!strcmp(a[1], "flow"))
+		return flow(c > 2 ? atoi(a[2]) : 1, c > 3 ? atoi(a[3]) : 44100);
 	if (!strcmp(a[1], "off"))
 		return off(), show(), 0;
 	if (strcmp(a[1], "id"))

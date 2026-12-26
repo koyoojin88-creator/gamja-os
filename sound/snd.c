@@ -309,7 +309,7 @@ static uint32_t frame(int i, char side)
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
 	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
-	/* 아래 16비트가 왼쪽, 위가 오른쪽이다. 갈리지 않는 판으로 열두 번 들어 정했다 */
+	/* 아래 16비트가 왼쪽, 위가 오른쪽이다. 버퍼를 채우고 시작하는 판으로 열두 번 시작해 열두 번 맞았다(2026-12-27 01:42) */
 	return (side == 'R' ? 0 : v & 0xFFFF) | (side == 'L' ? 0 : (uint32_t)(side == 'N' ? -v : v) << 16);
 }
 
@@ -362,7 +362,7 @@ static int hp_ready(int db)
 			return printf("%02x 가 막혀 있지 않다\n", r), 0;
 	if (get(0x1C) || get(0x1D))
 		return puts("덧붙는 소리 크기가 0 이 아니다"), 0;
-	return put(0x22, 0xFF, 0x80 | (db & 0x7F)) && (!both || put(0x23, 0x7F, db & 0x7F)) && put(0x0D, 0x84, 0x80) && put(0x07, split ? 0xA8 : 0x28, 0x00);
+	return put(0x22, 0xFF, 0x80 | (db & 0x7F)) && put(0x23, 0x7F, both ? db & 0x7F : 0) && put(0x0D, 0x84, 0x80) && put(0x07, split ? 0xA8 : 0x28, 0x00);
 }
 static int hp_open(void)
 {

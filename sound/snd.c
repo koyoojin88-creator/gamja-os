@@ -10,10 +10,13 @@
  *   snd dump        칩의 레지스터 0x00~0x7F
  *   snd dma         DMA 통로들의 상태를 읽기만 한다
  *   snd flow [초] [표본 속도]  무음 자료를 고리로 이어 I2S 0번으로 내보내며 속도를 잰다. 칩이 켜져 있든 묶여 있든 음소거는 건드리지 않는다
+ *   snd tone 크기 [L|R]  on 뒤에. 이어폰으로 1000Hz 를 1초 낸다. 크기는 -60~0(dB)이고 자료는 늘 최대의 100분의 1 이다. 끝나면 스스로 음소거한다
+ *   snd wave 파일 [L|R]  tone 이 내보낼 자료를 파일로만 쓴다(하드웨어를 건드리지 않는다)
  *   snd off         칩을 리셋에 묶고 6MHz 를 멈추고 클럭 스위치를 끈다. on 뒤에는 꼭 부른다
  * PWM 0번은 진동 모터가 쓰니 건드리지 않는다.
  */
 #include <fcntl.h>
+#include <math.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -250,7 +253,7 @@ static int id(void)
 #define G(n) (0x78 / 4 + (n))
 #define RING 0x4FE00000u	/* 화면 메모리 뒤, 커널이 비켜 둔 자리(장치 트리의 framebuffer_mem) */
 #define DATA (RING + 0x1000)
-#define SEGS 8
+#define SEGS 64
 #define SEG 4096
 
 static reg *map(uint32_t at, int n)
@@ -281,13 +284,91 @@ static int dma_show(void)
 
 static void dma_idle(reg *d) { d[0] = 2; d[0] = d[0] | 0x18; }
 
-static int flow(int sec, int hz)
+/* 고리 한 바퀴 = 1.486초. 0.3초 쉬고 1초 울리고 나머지는 쉰다. 앞뒤 50ms 는 서서히 키우고 줄인다 */
+#define HZ 44100
+#define FRAMES (SEGS * SEG / 4)
+#define T0 (HZ * 3 / 10)
+#define T1 (T0 + HZ)
+#define FADE (HZ / 20)
+#define PEAK 327.67	/* 16비트 최대의 100분의 1. 칩의 소리 크기가 0dB 로 새더라도 작게 들리게 하는 울타리라 키우지 않는다 */
+static uint32_t frame(int i, char side)
+{
+	double e = 1;
+	int v;
+
+	if (i < T0 || i >= T1)
+		return 0;
+	if (i < T0 + FADE)
+		e = 0.5 - 0.5 * cos(M_PI * (i - T0) / FADE);
+	else if (i >= T1 - FADE)
+		e = 0.5 - 0.5 * cos(M_PI * (T1 - i) / FADE);
+	v = lrint(PEAK * e * sin(2 * M_PI * 1000 * (i - T0) / HZ)) & 0xFFFF;
+	return (side == 'R' ? 0 : v) | (side == 'L' ? 0 : (uint32_t)v << 16);
+}
+
+static int wave(const char *path, char side)
+{
+	FILE *f = fopen(path, "wb");
+
+	if (!f)
+		return 1;
+	for (int i = 0; i < FRAMES; i++) {
+		uint32_t v = frame(i, side);
+
+		fwrite(&v, 4, 1, f);
+	}
+	return fclose(f) != 0;
+}
+
+/* ---- 이어폰. 순서와 값은 iOS 드라이버의 것이고 근거는 docs/hardware.md '소리' ---- */
+static int put(int r, int m, int v)
+{
+	int o = get(r);
+
+	return o >= 0 && wr(r, (o & ~m & 0xFF) | v) && get(r) == ((o & ~m & 0xFF) | v);
+}
+
+static int hp_mute(void)
+{
+	int ok = put(0x22, 0x80, 0x80);
+
+	ok &= put(0x1B, 0x03, 0x03);
+	ok &= put(0x44, 0xFF, 0x3F) & put(0x45, 0xFF, 0x3F);
+	ok &= put(0x07, 0x28, 0x28);
+	if (!ok) {
+		off();	/* 음소거를 못 확인하면 칩을 통째로 묶는다 */
+		puts("음소거를 확인하지 못해 칩을 껐다");
+	}
+	return ok;
+}
+
+/* 음소거한 채 길만 잡는다. 스피커와 수화기는 on 이 꺼 둔 그대로여야 한다 */
+static int hp_ready(int db)
+{
+	if (!(gpio[RST] & 1) || get(0x01) != 0x42 || (get(0x06) & 1) || get(0x0C) != 0x93)
+		return puts("칩이 켜져 있지 않다. on 부터 부른다"), 0;
+	if ((get(0x07) & 5) != 5 || !(get(0x20) & 0x80))
+		return puts("스피커나 수화기가 꺼져 있지 않다"), 0;
+	for (int r = 0x42; r < 0x4A; r++)
+		if (get(r) != 0x3F)
+			return printf("%02x 가 막혀 있지 않다\n", r), 0;
+	if (get(0x1C) || get(0x1D))
+		return puts("덧붙는 소리 크기가 0 이 아니다"), 0;
+	return put(0x22, 0xFF, 0x80 | (db & 0x7F)) && put(0x0D, 0x84, 0x80) && put(0x07, 0x28, 0x00);
+}
+static int hp_open(void)
+{
+	return put(0x22, 0x80, 0x00) && put(0x1B, 0x03, 0x00) && put(0x44, 0xFF, 0x00) && put(0x45, 0xFF, 0x00);
+}
+
+/* side 가 0 이면 무음, 아니면 L·R·B(둘 다). 울릴 때는 한 바퀴만 돈다 */
+static int flow(int sec, int hz, char side, int db)
 {
 	reg *d = map(0x87000000 + CH * 0x1000, 4096), *cx = map(0x84300000, 0x5000), *rt = map(0x84400000, 4096), *i2s = map(0x84500000, 4096);
 	reg *ring = map(RING, 0x1000 + SEGS * SEG);
 	uint32_t pin0 = gpio[DOUT], g18 = clk[G(0x18)], g04 = clk[G(4)], last, st = 0;
 	long long t0, t1 = 0, total = 0, stuck = 0;
-	int err = 0, n = 0;
+	int err = 0, n = 0, open = 0;
 
 	if (!d || !cx || !rt || !i2s || !ring || !dma_ok())
 		return puts("자리를 못 열었거나 DMA 클럭이 꺼져 있다"), 1;
@@ -296,7 +377,7 @@ static int flow(int sec, int hz)
 		return 1;
 	}
 	for (int i = 0; i < SEGS * SEG / 4; i++)
-		ring[0x400 + i] = 0;
+		ring[0x400 + i] = side ? frame(i, side) : 0;
 	for (int i = 0; i < SEGS; i++) {
 		reg *e = ring + i * 8;
 
@@ -304,6 +385,8 @@ static int flow(int sec, int hz)
 		e[4] = e[5] = e[6] = e[7] = 0;
 	}
 	__sync_synchronize();
+	if (side && !hp_ready(db))
+		return hp_mute(), 1;
 
 	/* 클럭 스위치와 묶음 */
 	clk[G(0x18)] = g18 | 0xF;
@@ -365,10 +448,23 @@ static int flow(int sec, int hz)
 			stuck = 1;
 			break;
 		}
+		if (side && !open && total >= 4 * HZ / 20) {	/* 아직 쉬는 자료가 나가는 동안 연다 */
+			open = 1;
+			if (!hp_open()) {
+				puts("이어폰 길을 열지 못했다");
+				err = 1;
+				break;
+			}
+			printf("열림(%lld us): 07=%02x 0d=%02x 1b=%02x 22=%02x 23=%02x 05=%02x\n", us() - t0, get(0x07), get(0x0D), get(0x1B), get(0x22), get(0x23), get(0x05));
+		}
+		if (side && total >= 4 * (T1 + HZ / 50))
+			break;
 		if (i2s[0x404 / 4] & 1 && !st)
 			st = i2s[0x404 / 4], printf("%lld us 뒤 자료가 제때 오지 않았다는 표시 %08x\n", us() - t0, st);
 		usleep(2000);
 	}
+	if (side && hp_mute())
+		printf("다시 음소거(%lld us)\n", us() - t0);
 	printf("DMA %08x %08x %08x %08x %08x %08x %08x, I2S 상태 %08x\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6], i2s[0x404 / 4]);
 	if (stuck)
 		puts("자료가 나아가지 않는다");
@@ -403,9 +499,11 @@ int main(int c, char **a)
 {
 	static const uint32_t at[3] = { 0x83000000, 0xBF100000, 0x83500000 };
 	reg **to[3] = { &gpio, &clk, &pwm };
-	int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), n = c > 2 ? atoi(a[2]) : 1, ok = 0;
+	int fd = c > 2 && !strcmp(a[1], "wave") ? -1 : open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), n = c > 2 ? atoi(a[2]) : 1, ok = 0;
 	sigset_t all;
 
+	if (c > 2 && !strcmp(a[1], "wave"))
+		return wave(a[2], c > 3 ? *a[3] : 'B');
 	mem = fd;
 	lock = open("/tmp/pmu.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (c < 2 || fd < 0 || lock < 0)
@@ -433,7 +531,14 @@ int main(int c, char **a)
 	if (!strcmp(a[1], "dma"))
 		return dma_show();
 	if (!strcmp(a[1], "flow"))
-		return flow(c > 2 ? atoi(a[2]) : 1, c > 3 ? atoi(a[3]) : 44100);
+		return flow(c > 2 ? atoi(a[2]) : 1, c > 3 ? atoi(a[3]) : 44100, 0, 0);
+	if (!strcmp(a[1], "tone")) {
+		int db = c > 2 && (*a[2] == '-' || !strcmp(a[2], "0")) ? atoi(a[2]) : 1;
+
+		if (db < -60 || db > 0 || (!db && strcmp(a[2], "0")))
+			return puts("크기는 -60 부터 0 까지다"), 2;
+		return flow(2, HZ, c > 3 && strchr("LR", *a[3]) ? *a[3] : 'B', db);
+	}
 	if (!strcmp(a[1], "off"))
 		return off(), show(), 0;
 	if (strcmp(a[1], "id"))

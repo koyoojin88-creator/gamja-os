@@ -309,7 +309,7 @@ static uint32_t frame(int i, char side)
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
 	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
-	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 재생 회로를 박자보다 먼저 켜던 때에는 시작할 때마다 갈려 아직 확정이 아니다 */
+	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 소리를 시작할 때마다 좌우가 갈려(까닭 모름) 아직 확정이 아니다 */
 	return (side == 'L' ? 0 : (side == 'N' ? -v : v) & 0xFFFF) | (side == 'R' ? 0 : (uint32_t)v << 16);
 }
 
@@ -454,7 +454,7 @@ static int flow(int sec, int hz, char side, int db)
 			stuck = 1;
 			break;
 		}
-		/* 재생 회로(0x07 비트 5)는 박자가 돌고 나서 켠다. 먼저 켜면 시작할 때마다 좌우가 갈렸다. 그 뒤 50ms 를 쉬는 것은 iOS 와 같다 */
+		/* 재생 회로(0x07 비트 5)는 박자가 돌고 나서 켠다. 좌우가 갈리는 것은 이 순서와 상관없었다. 그 뒤 50ms 를 쉬는 것은 iOS 와 같다 */
 		if (side && !ready && total >= 4 * HZ / 50) {
 			ready = 1;
 			if (!hp_ready(db)) {

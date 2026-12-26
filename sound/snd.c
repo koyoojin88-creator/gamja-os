@@ -10,8 +10,8 @@
  *   snd dump        칩의 레지스터 0x00~0x7F
  *   snd dma         DMA 통로들의 상태를 읽기만 한다
  *   snd flow [초] [표본 속도]  무음 자료를 고리로 이어 I2S 0번으로 내보내며 속도를 잰다. 칩이 켜져 있든 묶여 있든 음소거는 건드리지 않는다
- *   snd tone 크기 [L|R]  on 뒤에. 이어폰으로 1000Hz 를 1초 낸다. 크기는 -60~0(dB)이고 자료는 늘 최대의 100분의 1 이다. 끝나면 스스로 음소거한다
- *   snd wave 파일 [L|R]  tone 이 내보낼 자료를 파일로만 쓴다(하드웨어를 건드리지 않는다)
+ *   snd tone 크기 [L|R|N|B] [S|A|G]  on 뒤에. 섞기는 0x44·0x45 를 연다. S 는 0x44·0x49, A 는 0x44 만, G 는 0x23 도 같은 크기로 맞춘다. 이어폰으로 1초 낸다. 1000Hz 를 왼쪽만(L) 한 번, 오른쪽만(R) 두 번, 좌우를 뒤집어(N) 세 번 끊어 울린다. 없거나 B 면 양쪽에 이어서 1초다. 크기는 -60~0(dB)이고 자료는 늘 최대의 400분의 1 이다. 끝나면 스스로 음소거한다
+ *   snd wave 파일 [L|R|N|B]  tone 이 내보낼 자료를 파일로만 쓴다(하드웨어를 건드리지 않는다)
  *   snd off         칩을 리셋에 묶고 6MHz 를 멈추고 클럭 스위치를 끈다. on 뒤에는 꼭 부른다
  * PWM 0번은 진동 모터가 쓰니 건드리지 않는다.
  */
@@ -290,20 +290,24 @@ static void dma_idle(reg *d) { d[0] = 2; d[0] = d[0] | 0x18; }
 #define T0 (HZ * 3 / 10)
 #define T1 (T0 + HZ)
 #define FADE (HZ / 20)
-#define PEAK 327.67	/* 16비트 최대의 100분의 1. 칩의 소리 크기가 0dB 로 새더라도 작게 들리게 하는 울타리라 키우지 않는다 */
+#define PEAK 81.92	/* 16비트 최대의 400분의 1. 칩의 소리 크기가 0dB 로 새더라도 작게 들리게 하는 울타리라 키우지 않는다 */
 static uint32_t frame(int i, char side)
 {
+	/* 한 번 울리는 길이. 여러 번이면 0.2초 울리고 0.2초 쉰다 */
+	int times = side == 'L' ? 1 : side == 'R' ? 2 : side == 'N' ? 3 : 0, len = times ? HZ / 5 : HZ, k = i - T0;
 	double e = 1;
 	int v;
 
-	if (i < T0 || i >= T1)
+	if (times)
+		k = k < times * 2 * len ? (k < 0 ? k : k % (2 * len)) : -1;
+	if (k < 0 || k >= len)
 		return 0;
-	if (i < T0 + FADE)
-		e = 0.5 - 0.5 * cos(M_PI * (i - T0) / FADE);
-	else if (i >= T1 - FADE)
-		e = 0.5 - 0.5 * cos(M_PI * (T1 - i) / FADE);
-	v = lrint(PEAK * e * sin(2 * M_PI * 1000 * (i - T0) / HZ)) & 0xFFFF;
-	return (side == 'R' ? 0 : v) | (side == 'L' ? 0 : (uint32_t)v << 16);
+	if (k < FADE)
+		e = 0.5 - 0.5 * cos(M_PI * k / FADE);
+	else if (k >= len - FADE)
+		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
+	v = lrint(PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
+	return (side == 'R' ? 0 : v & 0xFFFF) | (side == 'L' ? 0 : (uint32_t)(side == 'N' ? -v : v) << 16);
 }
 
 static int wave(const char *path, char side)
@@ -328,13 +332,14 @@ static int put(int r, int m, int v)
 	return o >= 0 && wr(r, (o & ~m & 0xFF) | v) && get(r) == ((o & ~m & 0xFF) | v);
 }
 
+static int split, only44, both;	/* tone 의 S·A·G. S 는 0x07 비트 7 도 쓴다 */
 static int hp_mute(void)
 {
 	int ok = put(0x22, 0x80, 0x80);
 
 	ok &= put(0x1B, 0x03, 0x03);
-	ok &= put(0x44, 0xFF, 0x3F) & put(0x45, 0xFF, 0x3F);
-	ok &= put(0x07, 0x28, 0x28);
+	ok &= put(0x44, 0xFF, 0x3F) & put(0x45, 0xFF, 0x3F) & put(0x49, 0xFF, 0x3F);
+	ok &= put(0x07, 0xA8, 0xA8);
 	if (!ok) {
 		off();	/* 음소거를 못 확인하면 칩을 통째로 묶는다 */
 		puts("음소거를 확인하지 못해 칩을 껐다");
@@ -354,14 +359,14 @@ static int hp_ready(int db)
 			return printf("%02x 가 막혀 있지 않다\n", r), 0;
 	if (get(0x1C) || get(0x1D))
 		return puts("덧붙는 소리 크기가 0 이 아니다"), 0;
-	return put(0x22, 0xFF, 0x80 | (db & 0x7F)) && put(0x0D, 0x84, 0x80) && put(0x07, 0x28, 0x00);
+	return put(0x22, 0xFF, 0x80 | (db & 0x7F)) && (!both || put(0x23, 0x7F, db & 0x7F)) && put(0x0D, 0x84, 0x80) && put(0x07, split ? 0xA8 : 0x28, 0x00);
 }
 static int hp_open(void)
 {
-	return put(0x22, 0x80, 0x00) && put(0x1B, 0x03, 0x00) && put(0x44, 0xFF, 0x00) && put(0x45, 0xFF, 0x00);
+	return put(0x22, 0x80, 0x00) && put(0x1B, 0x03, 0x00) && put(0x44, 0xFF, 0x00) && (only44 || put(split ? 0x49 : 0x45, 0xFF, 0x00));
 }
 
-/* side 가 0 이면 무음, 아니면 L·R·B(둘 다). 울릴 때는 한 바퀴만 돈다 */
+/* side 가 0 이면 무음, 아니면 L·R·N(뒤집힘)·B(둘 다). 울릴 때는 한 바퀴만 돈다 */
 static int flow(int sec, int hz, char side, int db)
 {
 	reg *d = map(0x87000000 + CH * 0x1000, 4096), *cx = map(0x84300000, 0x5000), *rt = map(0x84400000, 4096), *i2s = map(0x84500000, 4096);
@@ -537,7 +542,8 @@ int main(int c, char **a)
 
 		if (db < -60 || db > 0 || (!db && strcmp(a[2], "0")))
 			return puts("크기는 -60 부터 0 까지다"), 2;
-		return flow(2, HZ, c > 3 && strchr("LR", *a[3]) ? *a[3] : 'B', db);
+		split = c > 4 && *a[4] == 'S', only44 = c > 4 && *a[4] == 'A', both = c > 4 && *a[4] == 'G';
+		return flow(2, HZ, c > 3 && strchr("LRN", *a[3]) ? *a[3] : 'B', db);
 	}
 	if (!strcmp(a[1], "off"))
 		return off(), show(), 0;

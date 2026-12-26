@@ -309,7 +309,7 @@ static uint32_t frame(int i, char side)
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
 	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
-	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 2026-12-27 01:22 에는 네 짝 중 둘이 거꾸로 나와 아직 확정이 아니다 */
+	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 재생 회로를 박자보다 먼저 켜던 때에는 시작할 때마다 갈려 아직 확정이 아니다 */
 	return (side == 'L' ? 0 : (side == 'N' ? -v : v) & 0xFFFF) | (side == 'R' ? 0 : (uint32_t)v << 16);
 }
 
@@ -376,7 +376,7 @@ static int flow(int sec, int hz, char side, int db)
 	reg *ring = map(RING, 0x1000 + SEGS * SEG);
 	uint32_t pin0 = gpio[DOUT], g18 = clk[G(0x18)], g04 = clk[G(4)], last, st = 0;
 	long long t0, t1 = 0, total = 0, stuck = 0;
-	int err = 0, n = 0, open = 0;
+	int err = 0, n = 0, open = 0, ready = 0;
 
 	if (!d || !cx || !rt || !i2s || !ring || !dma_ok())
 		return puts("자리를 못 열었거나 DMA 클럭이 꺼져 있다"), 1;
@@ -393,8 +393,6 @@ static int flow(int sec, int hz, char side, int db)
 		e[4] = e[5] = e[6] = e[7] = 0;
 	}
 	__sync_synchronize();
-	if (side && !hp_ready(db))
-		return hp_mute(), 1;
 
 	/* 클럭 스위치와 묶음 */
 	clk[G(0x18)] = g18 | 0xF;
@@ -456,7 +454,18 @@ static int flow(int sec, int hz, char side, int db)
 			stuck = 1;
 			break;
 		}
-		if (side && !open && total >= 4 * HZ / 20) {	/* 아직 쉬는 자료가 나가는 동안 연다 */
+		/* 재생 회로(0x07 비트 5)는 박자가 돌고 나서 켠다. 먼저 켜면 시작할 때마다 좌우가 갈렸다. 그 뒤 50ms 를 쉬는 것은 iOS 와 같다 */
+		if (side && !ready && total >= 4 * HZ / 50) {
+			ready = 1;
+			if (!hp_ready(db)) {
+				puts("이어폰 길을 잡지 못했다");
+				err = 1;
+				break;
+			}
+			printf("재생 켬(%lld us)\n", us() - t0);
+			usleep(50000);
+		}
+		if (side && ready && !open) {	/* 아직 쉬는 자료가 나가는 동안 연다 */
 			open = 1;
 			if (!hp_open()) {
 				puts("이어폰 길을 열지 못했다");

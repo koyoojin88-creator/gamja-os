@@ -43,6 +43,7 @@ int ask(const char *what, uint32_t op, void *buf, int len);
 int set(const char *what, uint32_t op, uint32_t v);
 int ask_var(const char *name, void *buf, int len);
 int set_var(const char *name, const void *v, int len);
+int unglue(void);		/* 칩이 여러 글을 묶어 보내지 않게 한다. 0 이면 됨 */
 int country(void);		/* 나라를 KR 로. 0 이 아니면 신호를 보내면 안 된다 */
 int join_ready(const uint8_t *key);
 int join_go(const uint8_t *key);

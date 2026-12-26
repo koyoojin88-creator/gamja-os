@@ -338,6 +338,15 @@ static int questions(void)
 	} else {
 		bad++;
 	}
+	for (i = 0; i < 2; i++) {	/* 처음 값과, 끈 뒤의 값 */
+		if (i && unglue())
+			bad++;
+		if (ask_var("bus:txglom", &a, 32) >= 4)
+			printf("  = %u\n", a.w[0]);
+		else
+			bad++;
+	}
+	bad += a.w[0] != 0;
 	printf("못 받은 답 %d\n", bad);
 	return !!bad;
 }

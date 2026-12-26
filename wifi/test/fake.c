@@ -29,7 +29,7 @@ static uint8_t ram[RAMSIZE], csr[0x20], cccr[0x300];
 static uint32_t reg[0x5000 / 4], win, status, mail;
 static uint8_t want, max, tx, pmk[32];
 static int power, runs, up, linked, kr, ev = -1, ep = -1, ap = -1, cmdfd = -1, armed;
-static int deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
+static int glue = 1, deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
 
 double now(void)
 {
@@ -123,7 +123,7 @@ static void to_phone(const uint8_t *f, int n)
 	b[1] = b[2] = 0;
 	b[3] = skip;
 	memcpy(b + 4 + skip * 4, f, n);
-	put(2, b, 4 + skip * 4 + n);
+	put(glue && linked && rand() % 4 == 0 ? 3 : 2, b, 4 + skip * 4 + n);	/* 묶기를 끄지 않고 붙으면 넷에 하나는 못 읽는 덩어리가 된다 */
 }
 
 static void command(char *c)
@@ -264,6 +264,10 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 		strcpy((char *)d, "흉내 펌웨어");
 	else if (op == 262 && !strcmp((char *)d, "cur_etheraddr"))
 		memcpy(d, "\x02\x00\x00\x00\x00\x07", 6);
+	else if (op == 262 && !strcmp((char *)d, "bus:txglom"))
+		memcpy(d, &glue, 4);
+	else if (op == 263 && !strcmp((char *)d, "bus:txglom"))
+		memcpy(&glue, d + 11, 4);
 	else if (op != 263 && op != 262 && op != 26 && op != 20 && op != 22 && op != 38 && op != 134 && op != 165)
 		bad = 1;
 	a[0] = op;
@@ -378,7 +382,7 @@ static void boot_fw(void)
 		return;
 	}
 	*word(RAMSIZE - 4) = 0;
-	runs = 1;
+	runs = glue = 1;
 	max = WINDOW;
 	mail = 0x00040008;
 	status |= 0x80;

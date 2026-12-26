@@ -135,9 +135,23 @@ bad:
 	return -1;
 }
 
-/* iBSS 와 iOS 가 통신 칩을 켜는 순서: 전원선, 단추 누름, 리셋 풀기, 단추 놓기 */
+/* 무선 칩으로 가는 핀. 통신 칩이 꺼진 채 이 핀들을 붙잡고 있으면 다시 켜도 시작하지 않을 때가 있다(2026-12-26 낮에 스물네 번 잇달아).
+ * iOS 처럼 켜는 동안 입력으로 풀어 두면 켜졌다. 와이파이 리셋(16.5)은 bus_off 가 이미 풀어 둔다 */
+static const struct { int no; uint32_t held, loose; } air[] = {
+	{ 0x11 * 8 + 2, 0x630, 0x610 },		/* SDIO 클럭 */
+	{ 0x08 * 8 + 6, 0x230, 0x210 },		/* 시리얼 3번 보내기 */
+	{ 0x15 * 8 + 6, 0x213, 0x210 },		/* 블루투스 리셋 */
+};
+#define AIR	(int)(sizeof(air) / sizeof(*air))
+
+/* 전원선, 단추 누름, 리셋 풀기, 단추 놓기 */
 static void modem_on(void)
 {
+	int i;
+
+	for (i = 0; i < AIR; i++)
+		gpio[air[i].no] = air[i].loose;
+	usleep(110000);
 	touch_pmu_wr(0x52, 0x09);
 	usleep(100000);
 	gpio[BB_KEY] = 0x213;
@@ -145,6 +159,9 @@ static void modem_on(void)
 	gpio[BB_RST] = 0x212;
 	usleep(500000);
 	gpio[BB_KEY] = 0x212;
+	usleep(10000);
+	for (i = 0; i < AIR; i++)
+		gpio[air[i].no] = air[i].held;
 }
 
 static int call_card(void)
@@ -232,6 +249,14 @@ int bus_on(void)
 	if ((gpio[BB_RST] & ~1u) != 0x212 || (gpio[BB_KEY] & ~1u) != 0x212) {
 		printf("통신 칩 핀이 모르는 값(%x %x)이라 멈춤\n", gpio[BB_RST], gpio[BB_KEY]);
 		return -1;
+	}
+	for (int i = 0; i < AIR; i++) {
+		uint32_t v = gpio[air[i].no];
+
+		if (v != air[i].held && v != air[i].loose) {	/* 풀어 둔 채 죽었을 수 있으니 풀린 값도 받는다 */
+			printf("무선 칩 핀 %x.%d 이 모르는 값(%x)이라 멈춤\n", air[i].no / 8, air[i].no % 8, v);
+			return -1;
+		}
 	}
 	mine = 1;
 	if (rail == 0x09 || *gate & 0xF)	/* 앞의 프로그램이 켜 둔 채 죽었다. 처음부터 한다 */

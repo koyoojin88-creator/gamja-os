@@ -120,6 +120,12 @@ for x, y in pts:
 d.ellipse([46 * K, 30 * K, 58 * K, 42 * K], fill=(38, 28, 22, 255))
 save("draw", im)
 
+im, d = base((96, 214, 190), (24, 142, 132))
+cx, cy = 32, 45
+d.ellipse([(cx - 4) * K, (cy - 4) * K, (cx + 4) * K, (cy + 4) * K], fill=W)
+for r in (14, 25):
+    d.arc([(cx - r) * K, (cy - r) * K, (cx + r) * K, (cy + r) * K], 225, 315, fill=W, width=5 * K)
+save("wifi", im)
 
 # 시작 화면 로고: 싹 난 감자(os/logo/logo.py 가 만든 그림). 크기는 ui.h 의 LOGO 와 같아야 한다
 L = 168

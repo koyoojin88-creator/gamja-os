@@ -18,7 +18,7 @@ These screens were captured in a virtual machine. The values on the desk board a
 
 ## What works
 
-As of 2026-12-17. This is an early hobby project and does not replace a daily phone.
+As of 2026-12-26. This is an early hobby project and does not replace a daily phone.
 
 | Feature | State |
 |---|---|
@@ -29,11 +29,12 @@ As of 2026-12-17. This is an early hobby project and does not replace a daily ph
 | Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time (with the screen off, 157 mA → 112 mA, before the unused clocks and the display pipeline were turned off) |
 | Clocks of unused blocks (SPI, audio, serial, NAND) | turned off at start, saves 5–6 mA |
 | USB to a computer (serial shell, file push) | works |
-| Home screen, clock, device status, desk board, drawing pad | works |
+| Home screen, clock, device status, desk board, drawing pad, Wi-Fi app | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Setting the clock at start | works, from the values iOS left in the power chip. The boot and deploy scripts on the computer set it again |
-| Wi-Fi, sound, camera, calls | no |
+| Wi-Fi | joins a home access point (WPA2) and fetches pages at about 1.1 MB/s. Turned on in the app; it rests while the screen is off and is back a little over 3 seconds after the screen comes on. Needs [firmware taken from your own phone](#wi-fi-firmware). There is no web browser |
+| Bluetooth, sound, camera, calls | no |
 | Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
@@ -51,12 +52,13 @@ The 3GS screen at the second boot, 2026-12-13. Reflections and smudges were edit
 ```
 apps (home, clock, status, ...)    separate processes; draw into a surface, report the changed lines
 screen manager (os/wm.c)           starts apps, routes buttons and touch, shows the front app
+Wi-Fi (wifi/wifi.c)                drives the chip directly and provides wlan0; started and stopped by the screen manager
 Linux 7.3.8 + 3GS support (port/)  timer and USB PHY drivers, dwc2 settings, device tree
 loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to the kernel
 patched iBSS                       booted in RAM by Trognon and ipwndfu
 ```
 
-Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), and the design and tests of the Wi-Fi program, which has fetched a page from the internet so far, are in [docs/wifi.md](docs/wifi.md) (all Korean). Code comments are in Korean too.
+Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), and the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md) (all Korean). Code comments are in Korean too.
 
 ## Build
 
@@ -92,6 +94,23 @@ sh touch/fetch_ios.sh                  # with the phone running iOS on USB -> dl
 Tried on one 3GS running iOS 6.1.6 (2026-12-14).
 
 Then run `os/build.sh` and `port/build.sh` again. A boot image built this way contains Apple firmware: do not share it.
+
+## Wi-Fi firmware
+
+The Wi-Fi chip's firmware and the phone's own settings are not here either. With the same setup as for touch, take them
+from your own phone's iOS. Skip this and everything but Wi-Fi works.
+
+```sh
+sh wifi/fetch_ios.sh                   # with the phone booted into iOS → dl/ios-wifi/
+```
+
+Then run `os/build.sh` and `port/build.sh` again. The Wi-Fi password is never stored on the phone. The computer turns it
+into a key, and you send that over USB after every boot.
+
+```sh
+python3 -I wifi/key.py                 # asks for the name and password → out/wifi/key.bin
+sh wifi/send_key.sh                    # sends it to the running phone; add off to delete it
+```
 
 ## Run on a 3GS
 

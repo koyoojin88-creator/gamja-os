@@ -293,6 +293,19 @@ void ui_image(Surf *s, int x, int y, const uint32_t *argb, int w, int h)
 		}
 }
 
+void ui_wifi(Surf *s, int cx, int base, int u, int bars, Color c, Color dim)
+{
+	float y = base - u;
+
+	ui_arc(s, cx, y, u / 2.0f, u, 0, 1, bars > 0 ? c : dim);
+	for (int i = 1; i <= 2; i++) {
+		Color k = bars > i ? c : dim;
+
+		ui_arc(s, cx, y, u * 2 * i + u * 0.6f, u, 0, 0.125f, k);
+		ui_arc(s, cx, y, u * 2 * i + u * 0.6f, u, 0.875f, 1, k);
+	}
+}
+
 long long ui_ms(void)
 {
 	struct timespec t;
@@ -326,6 +339,13 @@ void app_launch(const char *name)
 	struct msg m = { .type = MSG_LAUNCH };
 
 	snprintf(m.name, sizeof(m.name), "%s", name);
+	post(&m);
+}
+
+void app_wifi(int on)
+{
+	struct msg m = { .type = MSG_WIFI, .y0 = on };
+
 	post(&m);
 }
 

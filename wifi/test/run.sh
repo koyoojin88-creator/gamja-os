@@ -4,7 +4,7 @@
 # 시험마다 /tmp 와 네트워크를 따로 두고 한꺼번에 돌린다. 신호는 어디로도 나가지 않는다. 1분쯤 걸린다.
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"
-ALL="tools basic inet drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
+ALL="tools basic inet lease drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
 
 if [ "${1:-}" != --one ]; then
 	B=$(mktemp -d -p /var/tmp); chmod 755 "$B"; trap 'sudo rm -rf "$B"' EXIT
@@ -36,7 +36,7 @@ W=; end() { [ -n "$W" ] && kill -9 $W 2>/dev/null; ip netns pids $A | xargs -r k
 trap end EXIT
 fail() { echo "실패 $T: $*"; tail -n "${LINES_:-40}" /tmp/log; exit 1; }
 until_() { local n=$(($1 * 10)); shift; while ! "$@" >/dev/null 2>&1; do [ $((n--)) -gt 0 ] || return 1; sleep 0.1; done; }
-P=wifi; begin() { ip netns exec $N "$B/$P" "$B/fw.bin" "$B/nvram.bin" "$B/key.bin" > /tmp/log 2>&1 & W=$!; until_ 10 test -p /tmp/fake.cmd || fail "안 뜸"; }
+P=wifi; X=; begin() { ip netns exec $N "$B/$P" "$B/fw.bin" "$B/nvram.bin" "$B/key.bin" $X > /tmp/log 2>&1 & W=$!; until_ 10 test -p /tmp/fake.cmd || fail "안 뜸"; }
 f() { echo "$*" > /tmp/fake.cmd; }
 up() { [ "$(ip netns exec $N cat /sys/class/net/wlan0/carrier)" = 1 ]; }
 down() { ! up; }
@@ -113,7 +113,21 @@ while True:
 	kill $m; grep -q "Deleted.*10\.9\." /tmp/mon && fail "기간을 늘리며 주소를 지움"
 	get || fail "기간을 늘린 뒤 글을 못 받음"
 	f drop; until_ 3 down; until_ 15 up || fail "다시 못 붙음"; get || fail "다시 붙은 뒤 글을 못 받음"
-	kill $c; quit_; grep "주소 받음" /tmp/c.log | sort | uniq -c ;;
+	kill $c; quit_; grep "주소 받음" /tmp/c.log | sort | uniq -c
+	[ "$(cat /tmp/wifi.state)" = "on -40 " ] || fail "상태 $(cat /tmp/wifi.state)" ;;
+lease)	# 감자 OS 에서처럼 프로그램이 udhcpc 를 띄운다. 다시 붙을 때 주소를 지우지 않고, 장치가 사라지면 새로 받고, 끝나면 함께 끝난다
+	: > /tmp/resolv; mount --bind /tmp/resolv /etc/resolv.conf || fail "이름 서버 파일"
+	mkdir /tmp/bin; ln -s "$(command -v busybox)" /tmp/bin/udhcpc; PATH=/tmp/bin:$PATH; X="$H/udhcpc.sh"; begin
+	until_ 10 ip -n $A link show ap0; ip -n $A addr add 10.9.0.1/24 dev ap0; ip -n $A link set ap0 up
+	printf 'start 10.9.0.50\nend 10.9.0.60\ninterface ap0\nlease_file /tmp/leases\npidfile /tmp/d.pid\noption subnet 255.255.255.0\noption router 10.9.0.1\n' > /tmp/d.conf; touch /tmp/leases
+	ip netns exec $A busybox udhcpd -f /tmp/d.conf > /tmp/d.log 2>&1 &
+	is() { [ "$(tr -d " " < /tmp/wifi.state)" = "$1" ]; }; dh() { pgrep -P $W udhcpc; }
+	until_ 15 grep -q "주소 받음(bound)" /tmp/log || fail "주소를 못 받음"; until_ 3 is on-40 || fail "상태 $(cat /tmp/wifi.state)"; png -c 3 -i 0.1 || fail "핑"
+	d=$(dh); ip netns exec $N ip monitor addr > /tmp/mon & m=$!
+	f drop; until_ 3 is wait2 || fail "끊긴 상태 $(cat /tmp/wifi.state)"; until_ 15 grep -q "주소 받음(renew)" /tmp/log || fail "다시 붙어 묻지 않음"; png -c 3 -i 0.1 || fail "다시 붙은 뒤 핑"
+	kill $m; grep -q "Deleted.*10\.9\." /tmp/mon && fail "다시 붙으며 주소를 지움"; [ "$d" = "$(dh)" ] || fail "udhcpc 가 바뀜"
+	ip -n $N link del wlan0; until_ 20 sh -c '[ $(grep -c "주소 받음(bound)" /tmp/log) = 2 ]' || fail "장치가 사라진 뒤 주소를 못 받음"; png -c 3 -i 0.1 || fail "새 장치로 핑"
+	d=$(dh); quit_; kill -0 $d 2>/dev/null && fail "udhcpc 가 남음"; grep -c "주소 받음" /tmp/log ;;
 drop)
 	begin_
 	for i in 1 2 3; do f drop; until_ 3 down || fail "끊긴 것을 모름"; until_ 15 up || fail "다시 못 붙음"; png -c 5 -i 0.05 || fail "다시 붙은 뒤 핑"; done

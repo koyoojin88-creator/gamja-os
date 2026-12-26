@@ -2,11 +2,12 @@
 /*
  * 감자 OS 의 와이파이. 칩을 켜서 공유기에 붙이고, 앱이 쓰는 네트워크 장치 wlan0 을 만들어 둘 사이로 자료를 나른다.
  *
- *   wifi 펌웨어 설정 열쇠
+ *   wifi 펌웨어 설정 열쇠 [주소 받는 스크립트]
  *
+ * 감자 OS 에서는 화면 관리자가 띄운다(os/net.c). 지금 무엇을 하는지는 /tmp/wifi.state 에 여덟 글자로 적는다.
  * 끊기면 1초, 2초, 4초로 늘려 1분까지 쉬었다가 스스로 다시 붙는다. 오래 쉴 때는 칩과 통신 칩을 끈다.
  * 신호(TERM·INT·HUP)를 받으면 끊고, 칩을 끄고 끝낸다. 끝 코드: 0 시켜서 끝냄, 1 못 켬, 2 파일이 잘못됨, 3 나라를 못 바꿈, 4 열쇠가 안 맞음.
- * 인터넷 주소는 받지 않는다. 그것은 udhcpc 의 일이다. 설계는 docs/wifi.md.
+ * 인터넷 주소는 udhcpc 가 받는다. 스크립트(udhcpc.sh)를 주면 붙을 때마다 udhcpc 를 띄우거나 다시 물어보게 한다. 설계는 docs/wifi.md.
  * 기록에는 공유기의 이름과 주소, 이 폰의 무선 주소, 열쇠를 찍지 않는다.
  */
 #include "chip.h"
@@ -21,15 +22,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #ifndef SECOND
 #define SECOND	1000	/* 다시 붙기 전에 쉬는 1초. 시험은 줄여서 짓는다 */
 #endif
 #define MANY	16	/* 한쪽만 바쁠 때 다른 쪽이 밀리지 않게, 한 번에 나르는 글의 수 */
-#define QUIET	30000	/* ms 동안 칩이 말이 없으면 살아 있는지 물어본다 */
+#define LOOK	10000	/* 한가할 때 이 ms 마다 신호 세기를 묻는다. 칩이 살아 있는지도 이것으로 안다 */
 #define STUCK	5000	/* ms 동안 보낼 차례가 안 나도 물어본다. 여섯 번이면 칩이 멈춘 것으로 본다 */
 
 enum { STOP, BROKEN, LOST, NO_AP, REFUSED, NO_COUNTRY };
@@ -40,6 +43,56 @@ static int fresh;	/* 칩을 막 켰다. 나라와 붙을 채비를 아직 안 �
 static uint8_t key[68];
 static double drop;	/* WIFI_DROP 초. 시험용: 붙은 지 이만큼 지나면 스스로 끊는다. 0 이면 안 함 */
 static unsigned long sent, unsent;	/* wlan0 에서 칩으로 보낸 글, 너무 길거나 짧아 버린 글 */
+
+/* 상태는 늘 여덟 바이트를 한 번에 덮어써서, 읽는 쪽이 반만 적힌 것을 보지 않는다 */
+static void tell(const char *word, int n)
+{
+	static int fd = -1;
+	char b[16];
+
+	if (fd < 0)
+		fd = open("/tmp/wifi.state", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+	snprintf(b, sizeof(b), n ? "%s %d" : "%s", word, n);
+	snprintf(b + strlen(b), sizeof(b) - strlen(b), "%*s", 7 - (int)strlen(b), "");
+	b[7] = '\n';
+	if (pwrite(fd, b, 8, 0) != 8)
+		perror("상태");
+}
+
+static const char *script;
+static pid_t dhcp;
+
+static void lease_stop(void)
+{
+	if (dhcp > 0) {
+		kill(dhcp, SIGTERM);
+		waitpid(dhcp, NULL, 0);
+	}
+	dhcp = 0;
+}
+
+/* 붙었다. 이미 도는 udhcpc 에게는 기간을 늘리라고 한다. 새로 띄우면 주소부터 지워서 열려 있던 연결이 끊긴다. udhcpc 의 말에는 주소가 있어 버린다 */
+static void lease(void)
+{
+	sigset_t none;
+
+	if (!script)
+		return;
+	if (dhcp > 0 && !waitpid(dhcp, NULL, WNOHANG)) {
+		kill(dhcp, SIGUSR1);
+		return;
+	}
+	dhcp = fork();
+	if (dhcp)
+		return;
+	prctl(PR_SET_PDEATHSIG, SIGTERM);
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+	signal(SIGPIPE, SIG_DFL);
+	dup2(open("/dev/null", O_WRONLY | O_CLOEXEC), 2);
+	execlp("udhcpc", "udhcpc", "-f", "-i", "wlan0", "-t", "5", "-T", "1", "-A", "3", "-s", script, NULL);
+	_exit(127);
+}
 
 static void note(const char *f, ...)
 {
@@ -89,6 +142,7 @@ static int tap_make(void)
 		note("칩의 무선 주소를 못 읽음");
 		return -1;
 	}
+	lease_stop();		/* 사라진 장치를 보고 있던 것이다 */
 	strcpy(r.ifr_name, "wlan0");
 	tap = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -119,6 +173,7 @@ static int start(void)
 {
 	double t = now();
 
+	tell("start", 0);
 	if (bus_on() || chip_wake() || chip_run() || tap_make()) {
 		bus_off();
 		return -1;
@@ -137,6 +192,7 @@ static int join(void)
 	double t = now();
 	int i;
 
+	tell("join", 0);
 	if (fresh && country())
 		return broken ? BROKEN : NO_COUNTRY;
 	if (fresh && join_ready(key))
@@ -165,7 +221,7 @@ static int join(void)
 static int carry(void)
 {
 	uint8_t frame[2048];
-	double heard = now(), full = 0, cut = drop ? now() + drop * 1000 : 0;
+	double asked = 0, full = 0, cut = drop ? now() + drop * 1000 : 0;
 	int called = 0, tries = 0;
 
 	for (;;) {
@@ -178,8 +234,6 @@ static int carry(void)
 			return BROKEN;
 		if (!net.linked || net.lost)	/* 방금 온 알림이 끊김이면 기다리지 않는다 */
 			break;
-		if (in)
-			heard = now();
 		for (out = 0; out < MANY && chip_room() && (n = read(tap, frame, sizeof(frame))) > 0; out++) {
 			if (n < 14 || n > FRAME) {
 				unsent++;
@@ -193,13 +247,15 @@ static int carry(void)
 			full = tries = 0;
 		else if (!full)
 			full = now();
-		if (now() - heard > QUIET || (full && now() - full > STUCK)) {	/* 살아 있는지 묻는다. 답은 하는데 끝내 자료를 안 받아 주면 다시 켠다 */
+		if (full ? now() - full > STUCK : !in && !out && now() - asked > LOOK) {	/* 답은 하는데 끝내 자료를 안 받아 주면 다시 켠다 */
 			int32_t rssi = 0;
 
 			ask("신호 세기", 127, &rssi, 4);
 			if (broken || (full && ++tries == 6))
 				return BROKEN;
-			heard = now();
+			if (rssi < 0)
+				tell("on", rssi);
+			asked = now();
 			full = full ? now() : 0;
 			continue;
 		}
@@ -210,7 +266,7 @@ static int carry(void)
 			cut = 0;
 			continue;
 		}
-		ms = in == MANY || out == MANY ? 0 : cut ? 200 : full ? STUCK : QUIET;
+		ms = in == MANY || out == MANY ? 0 : cut ? 200 : full ? STUCK : LOOK;
 		if (p[0].fd < 0)
 			ms = ms ? 2 : 0;
 		else
@@ -241,12 +297,13 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	chatty = getenv("WIFI_SAY") != NULL;	/* 하는 일을 낱낱이 찍는다. 펌웨어의 기록에 이 폰의 주소가 들 수 있으니 까닭을 찾을 때만 쓴다 */
 	drop = getenv("WIFI_DROP") ? atof(getenv("WIFI_DROP")) : 0;
-	if (argc != 4) {
-		fprintf(stderr, "쓰는 법: wifi 펌웨어 설정 열쇠\n");
+	if (argc != 4 && argc != 5) {
+		fprintf(stderr, "쓰는 법: wifi 펌웨어 설정 열쇠 [주소 받는 스크립트]\n");
 		return 2;
 	}
 	chip_files(argv[1], argv[2]);
 	key_file(argv[3], key);
+	script = argv[4];
 	sigemptyset(&s);
 	sigaddset(&s, SIGTERM);
 	sigaddset(&s, SIGINT);
@@ -266,6 +323,7 @@ int main(int argc, char **argv)
 			refused = 0;
 			t = now();
 			carrier(1);
+			lease();
 			r = carry();
 			carrier(0);
 			note("끊김: %s(알림 %d 까닭 %d). 보낸 글 %lu, 받은 글 %d, 버린 글 %lu", why[r], net.by, net.why, sent, seen.data, unsent + seen.bad);
@@ -279,6 +337,7 @@ int main(int argc, char **argv)
 		if (!on)	/* 못 붙었으면 칩을 의심해 처음부터 켠다. 칩과 통신 칩이 전기를 쓰니 오래 쉴 때도 끈다 */
 			bus_off();
 		note("%s. %d초 뒤 다시", why[r], wait);
+		tell("wait", r);
 		if (stopped(wait * SECOND)) {
 			r = STOP;
 			break;
@@ -287,6 +346,7 @@ int main(int argc, char **argv)
 	}
 	if (on && !broken && net.linked)
 		set("끊기", 52, 0);
+	lease_stop();
 	bus_off();
 	explicit_bzero(key, sizeof(key));
 	note("끝: %s", why[r]);

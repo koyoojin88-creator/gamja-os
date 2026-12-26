@@ -6,6 +6,7 @@
  * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불, 화면 회로, 터치 칩까지).
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
  *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
+ *   wifi on|off(화면을 끄면 저절로 쉬고 켜면 다시 붙는다),
  *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 켤 수 있으면 기본이 on), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
  * 소켓을 쓰지 않고 파일 번호를 물려주는 것으로 앱과 잇는다(처음에는 커널의 네트워크가 꺼져 있었다).
  */
@@ -13,6 +14,7 @@
 #include "battery.h"
 #include "cpu.h"
 #include "lcd.h"
+#include "net.h"
 #include "sleep.h"
 #include "touch.h"
 #include <drm/drm.h>
@@ -120,10 +122,12 @@ static int draw_bar(int force)
 	char now[64], usb[24] = "";
 	time_t t = time(NULL);
 	struct tm tm;
+	Net net;
 
 	localtime_r(&t, &tm);
 	ui_read_file("/sys/class/udc/86100000.usb/state", usb, sizeof(usb));
-	snprintf(now, sizeof(now), "%s|%02d:%02d|%d", front ? front->title : "", tm.tm_hour, tm.tm_min, usb[0] == 'c');
+	net_look(&net);
+	snprintf(now, sizeof(now), "%s|%02d:%02d|%d|%d%d", front ? front->title : "", tm.tm_hour, tm.tm_min, usb[0] == 'c', net.state, net.bars);
 	if (!force && !strcmp(now, last))
 		return 0;
 	strcpy(last, now);
@@ -134,6 +138,7 @@ static int draw_bar(int force)
 		snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
 	ui_text_r(&scr, SCR_W - 12, 17, F_S, C_TEXT, hm);
 	ui_text_r(&scr, SCR_W - 60, 17, F_S, usb[0] == 'c' ? C_ACCENT : C_LINE, "USB");
+	ui_wifi(&scr, SCR_W - 106, 20, 2, net.state == NET_ON ? net.bars : 3, net.state == NET_ON ? C_ACCENT : net.state <= NET_FAIL ? C_LINE : C_DIM, C_LINE);
 	return 1;
 }
 
@@ -298,6 +303,8 @@ static void pump(struct app *a)
 		} else if (m.type == MSG_LAUNCH) {
 			m.name[sizeof(m.name) - 1] = 0;
 			strcpy(want, m.name);
+		} else if (m.type == MSG_WIFI && a == front) {
+			net_want(m.y0 == 1);
 		}
 	}
 	if (a == front && y0 < y1)
@@ -341,13 +348,20 @@ void launch(const char *name)
 	}
 }
 
+static void cpu_down(void);
 static void reap(void)
 {
 	int st;
 	pid_t pid;
 
-	while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
-		for (int i = 0; i < MAX_APPS; i++) {
+	while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+		int r = net_reap(pid, st);
+
+		if (r == 2 && chips && touch_modem_off())	/* 통신 칩을 켜 둔 채 죽었다 */
+			fprintf(stderr, "통신 칩을 끄지 못함\n");
+		if (r)
+			cpu_down();
+		for (int i = 0; !r && i < MAX_APPS; i++) {
 			struct app *a = &apps[i];
 
 			if (a->pid != pid)
@@ -369,6 +383,7 @@ static void reap(void)
 			}
 			redraw();
 		}
+	}
 }
 
 /* ---- 입력 ---- */
@@ -387,9 +402,9 @@ static void cpu_up(void)
 			fprintf(stderr, "CPU 속도를 되돌리지 못함\n");
 }
 
-static void cpu_down(void)	/* 화면이 도는 동안에는 낮추지 않는다 */
+static void cpu_down(void)	/* 화면이나 와이파이가 도는 동안에는 낮추지 않는다 */
 {
-	if (speed && panel && !cabled && screen_off && !lcd_is_on() && (cpu_slow(1) || (volt && touch_core(1))))
+	if (speed && panel && !cabled && screen_off && !net_busy() && !lcd_is_on() && (cpu_slow(1) || (volt && touch_core(1))))
 		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
 }
 
@@ -451,10 +466,12 @@ static void key(int k)
 		redraw();
 		if (!(lit_run = !pthread_create(&lit_t, NULL, lit_up, NULL)))
 			lit_up(NULL);
+		net_screen(1);
 		return;
 	}
 	if (k == KEY_POWER) {
 		screen_off = 1;
+		net_screen(0);
 		tell(front, EV_FOCUS, 0);
 		light_off();
 		redraw();
@@ -561,7 +578,7 @@ static void deep_check(void)
 			deep_at = -1;		/* 꺼지면 그때부터 센다 */
 		return;
 	}
-	if (!deep_on || !deep_at)
+	if (!deep_on || !deep_at || net_busy())
 		return;
 	if (deep_at < 0)
 		deep_at = ui_ms() + DEEP_GAP;
@@ -708,12 +725,16 @@ static void command(char *s)
 	} else if (!strcmp(s, "cable off")) {
 		cabled = 0;
 		cpu_down();
+	} else if (!strcmp(s, "wifi on")) {
+		net_want(1);
+	} else if (!strcmp(s, "wifi off")) {
+		net_want(0);
 	} else if (!strcmp(s, "deep on")) {
 		deep_set(1);
 	} else if (!strcmp(s, "deep off")) {
 		deep_set(0);
 	} else if (!strcmp(s, "deep try")) {
-		if (screen_off && deep_can())
+		if (screen_off && deep_can() && !net_busy())
 			deep(1);
 		else
 			fprintf(stderr, "깊은 잠을 해 볼 수 없음\n");
@@ -814,6 +835,7 @@ int main(void)
 	}
 	unlink(CMD_FIFO);
 	mkfifo(CMD_FIFO, 0600);
+	net_want(0);
 	cmd = open(CMD_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);	/* RDWR 이면 쓰는 쪽이 닫아도 끝으로 읽히지 않는다 */
 
 	struct app *home = app_start("home");
@@ -825,7 +847,7 @@ int main(void)
 	}
 	long long bar_at = 0;
 	while (running) {
-		struct pollfd p[MAX_APPS + 3] = { { .fd = cmd, .events = POLLIN } };
+		struct pollfd p[MAX_APPS + 4] = { { .fd = cmd, .events = POLLIN } };
 		struct ev e;
 		long long now = ui_ms(), until = now + 10000;	/* 앱이 죽은 신호를 놓쳐도 이만큼 뒤에는 안다 */
 
@@ -833,6 +855,8 @@ int main(void)
 			until = bar_at;
 		if (screen_off && deep_on && deep_at > 0 && deep_at < until)
 			until = deep_at;
+		if (net_due() && net_due() < until)
+			until = net_due();
 		if (toast[0] && toast_until + 1 < until)
 			until = toast_until + 1;
 		if (keys < 0 && gpio)
@@ -841,8 +865,10 @@ int main(void)
 			p[i + 1] = (struct pollfd){ .fd = apps[i].pid ? apps[i].msg : -1, .events = POLLIN };
 		p[MAX_APPS + 1] = (struct pollfd){ .fd = tp[0], .events = POLLIN };
 		p[MAX_APPS + 2] = (struct pollfd){ .fd = keys, .events = POLLIN };
-		poll(p, MAX_APPS + 3, until > now ? until - now : 0);
+		p[MAX_APPS + 3] = (struct pollfd){ .fd = net_fd(), .events = POLLIN };
+		poll(p, MAX_APPS + 4, until > now ? until - now : 0);
 		reap();
+		net_tick();
 		lit_check();
 		if (keys >= 0)
 			read_keys();
@@ -875,6 +901,13 @@ int main(void)
 	for (int i = 0; i < MAX_APPS; i++)
 		if (apps[i].pid)
 			kill(apps[i].pid, SIGTERM);
+	net_want(0);
+	for (int i = 0, st; net_busy() && i < 200; i++) {	/* 와이파이가 칩을 끄고 끝나기를 10초까지 기다린다 */
+		pid_t p = waitpid(-1, &st, WNOHANG);
+
+		if (p <= 0 || !net_reap(p, st))
+			usleep(50000);
+	}
 	lit_wait();
 	if (screen_off && !headless) {		/* 새 커널은 화면 회로를 켤 줄 모른다(os/kexec.sh) */
 		cpu_up();

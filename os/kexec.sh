@@ -10,7 +10,7 @@ $SH --push "$B" /tmp/new.bin
 $SH "/os/kexec -l /tmp/new.bin && cat /sys/kernel/kexec_loaded" | tee /dev/stderr | grep -q '^1' || { echo "폰이 새 커널을 받지 않았다"; exit 1; }
 OLD=$($SH 'cat /proc/sys/kernel/random/boot_id' | tr -d '\r' | grep -E '^[0-9a-f-]{36}$')
 # 화면 관리자를 먼저 끝낸다. 전원 돌보기도 함께 끝나며 USB 한도를 낮춘다
-$SH "[ -p /tmp/wm.cmd ] && pidof wm >/dev/null && echo quit > /tmp/wm.cmd; (sleep 3; /os/kexec -e) </dev/null >/dev/null 2>&1 &"
+$SH "[ -p /tmp/wm.cmd ] && pidof wm >/dev/null && echo quit > /tmp/wm.cmd; (sleep 3; i=0; while pidof wm >/dev/null && [ \$i -lt 10 ]; do sleep 1; i=\$((i+1)); done; /os/kexec -e) </dev/null >/dev/null 2>&1 &"
 echo "넘어간다"
 sleep 5
 i=0

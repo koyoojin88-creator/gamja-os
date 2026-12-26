@@ -25,7 +25,7 @@ enum { KEY_PREV = 1, KEY_NEXT, KEY_HOME, KEY_POWER };
 enum { T_DOWN = 1, T_MOVE, T_UP };
 struct ev { uint32_t type, code; int32_t x, y; };
 
-enum { MSG_DAMAGE = 1, MSG_LAUNCH };		/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라 */
+enum { MSG_DAMAGE = 1, MSG_LAUNCH, MSG_WIFI };	/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라, WIFI: y0 이 1 이면 켜고 0 이면 꺼 달라 */
 struct msg { uint32_t type; int32_t y0, y1; char name[20]; };
 
 typedef uint32_t Color;				/* 0xAARRGGBB */
@@ -54,6 +54,7 @@ void ui_text_c(Surf *s, int cx, int base, int face, Color c, const char *t);
 void ui_text_r(Surf *s, int right, int base, int face, Color c, const char *t);
 int  ui_para(Surf *s, int x, int base, int w, int face, Color c, const char *t, int max, int lh); /* 폭에 맞춰 max 줄까지 접고, 넘치면 …. 마지막 줄 기준선 */
 void ui_image(Surf *s, int x, int y, const uint32_t *argb, int w, int h);
+void ui_wifi(Surf *s, int cx, int base, int u, int bars, Color c, Color dim);	/* 와이파이 부채꼴. u 는 줄 하나의 굵기, bars 개까지 c 로 그린다 */
 long long ui_ms(void);				/* 켜진 뒤 밀리초 */
 int  ui_read_file(const char *path, char *buf, int size);
 
@@ -68,4 +69,5 @@ typedef struct {
 } App;
 int  app_run(const App *a);			/* 왼쪽으로 쓸면 KEY_NEXT, 오른쪽으로 쓸면 KEY_PREV 로 알린다 */
 void app_launch(const char *name);
+void app_wifi(int on);
 #endif

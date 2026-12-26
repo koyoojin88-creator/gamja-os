@@ -309,7 +309,7 @@ static uint32_t frame(int i, char side)
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
 	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
-	/* 아래 16비트가 오른쪽, 위가 왼쪽 이어폰으로 나온다(귀로 확인). iOS 의 순서와 다른 까닭은 모른다 */
+	/* 아래 16비트를 오른쪽, 위를 왼쪽으로 본다. 2026-12-27 01:22 에는 네 짝 중 둘이 거꾸로 나와 아직 확정이 아니다 */
 	return (side == 'L' ? 0 : (side == 'N' ? -v : v) & 0xFFFF) | (side == 'R' ? 0 : (uint32_t)v << 16);
 }
 

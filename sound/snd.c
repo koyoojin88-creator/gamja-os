@@ -10,7 +10,7 @@
  *   snd dump        칩의 레지스터 0x00~0x7F
  *   snd dma         DMA 통로들의 상태를 읽기만 한다
  *   snd flow [초] [표본 속도]  무음 자료를 고리로 이어 I2S 0번으로 내보내며 속도를 잰다. 칩이 켜져 있든 묶여 있든 음소거는 건드리지 않는다
- *   snd tone 크기 [L|R|N|B] [S|A|G]  on 뒤에. 섞기는 0x44·0x45 를 연다. S 는 0x44·0x49, A 는 0x44 만, G 는 0x23 도 같은 크기로 맞춘다. 뒤에 P 를 붙이면(AP) 자료를 0 이상의 짝수로만 만든다. 이어폰으로 1초 낸다. 1000Hz 를 왼쪽만(L) 한 번, 오른쪽만(R) 두 번, 좌우를 뒤집어(N) 세 번 끊어 울린다. 없거나 B 면 양쪽에 이어서 1초다. 크기는 -60~0(dB)이고 자료는 늘 최대의 400분의 1 이다. 끝나면 스스로 음소거한다
+ *   snd tone 크기 [L|R|N|B] [S|A|G]  on 뒤에. 섞기는 0x44·0x45 를 연다. S 는 0x44·0x49, A 는 0x44 만, G 는 0x23 도 같은 크기로 맞춘다. 뒤에 P 를 붙이면(AP) 자료를 0 이상의 짝수로만 만든다. H 를 더 붙이면(APH) 자료가 네 배(최대의 100분의 1)다. 이어폰으로 1초 낸다. 1000Hz 를 왼쪽만(L) 한 번, 오른쪽만(R) 두 번, 좌우를 뒤집어(N) 세 번 끊어 울린다. 없거나 B 면 양쪽에 이어서 1초다. 크기는 -60~0(dB)이고 자료는 H 가 없으면 최대의 400분의 1 이다. 끝나면 스스로 음소거한다
  *   snd wave 파일 [L|R|N|B]  tone 이 내보낼 자료를 파일로만 쓴다(하드웨어를 건드리지 않는다)
  *   snd off         칩을 리셋에 묶고 6MHz 를 멈추고 클럭 스위치를 끈다. on 뒤에는 꼭 부른다
  * PWM 0번은 진동 모터가 쓰니 건드리지 않는다.
@@ -290,8 +290,9 @@ static void dma_idle(reg *d) { d[0] = 2; d[0] = d[0] | 0x18; }
 #define T0 (HZ * 3 / 10)
 #define T1 (T0 + HZ)
 #define FADE (HZ / 20)
-#define PEAK 81.92	/* 16비트 최대의 400분의 1. 칩의 소리 크기가 0dB 로 새더라도 작게 들리게 하는 울타리라 키우지 않는다 */
+#define PEAK 81.92	/* 16비트 최대의 400분의 1. 칩의 소리 크기가 0dB 로 새더라도 작게 들리게 하는 울타리다. H 를 주면 네 배까지만 */
 static int plus;	/* 1 이면 0 이상의 짝수로만. 칩이 한 비트 일찍 읽어도 맨 윗자리가 0 으로 남는다 */
+static int big;		/* 1 이면 최대의 100분의 1. 이보다 키우지 않는다 */
 static uint32_t frame(int i, char side)
 {
 	/* 한 번 울리는 길이. 여러 번이면 0.2초 울리고 0.2초 쉰다 */
@@ -307,7 +308,7 @@ static uint32_t frame(int i, char side)
 		e = 0.5 - 0.5 * cos(M_PI * k / FADE);
 	else if (k >= len - FADE)
 		e = 0.5 - 0.5 * cos(M_PI * (len - k) / FADE);
-	v = plus ? 2 * lrint(PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint(PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
+	v = plus ? 2 * lrint((big ? 4 : 1) * PEAK * e * (1 + sin(2 * M_PI * 1000 * k / HZ)) / 2) : lrint((big ? 4 : 1) * PEAK * e * sin(2 * M_PI * 1000 * k / HZ));
 	return (side == 'R' ? 0 : v & 0xFFFF) | (side == 'L' ? 0 : (uint32_t)(side == 'N' ? -v : v) << 16);
 }
 
@@ -509,7 +510,7 @@ int main(int c, char **a)
 	sigset_t all;
 
 	if (c > 2 && !strcmp(a[1], "wave")) {
-		plus = c > 4 && a[4][1] == 'P';
+		plus = c > 4 && strchr(a[4], 'P'), big = c > 4 && strchr(a[4], 'H');
 		return wave(a[2], c > 3 ? *a[3] : 'B');
 	}
 	mem = fd;
@@ -545,7 +546,7 @@ int main(int c, char **a)
 
 		if (db < -60 || db > 0 || (!db && strcmp(a[2], "0")))
 			return puts("크기는 -60 부터 0 까지다"), 2;
-		split = c > 4 && *a[4] == 'S', only44 = c > 4 && *a[4] == 'A', both = c > 4 && *a[4] == 'G', plus = c > 4 && a[4][1] == 'P';
+		split = c > 4 && *a[4] == 'S', only44 = c > 4 && *a[4] == 'A', both = c > 4 && *a[4] == 'G', plus = c > 4 && strchr(a[4], 'P'), big = c > 4 && strchr(a[4], 'H');
 		return flow(2, HZ, c > 3 && strchr("LRN", *a[3]) ? *a[3] : 'B', db);
 	}
 	if (!strcmp(a[1], "off"))

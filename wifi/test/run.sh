@@ -4,7 +4,7 @@
 # 시험마다 /tmp 와 네트워크를 따로 두고 한꺼번에 돌린다. 신호는 어디로도 나가지 않는다. 1분쯤 걸린다.
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"
-ALL="tools basic drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
+ALL="tools basic inet drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
 
 if [ "${1:-}" != --one ]; then
 	B=$(mktemp -d -p /var/tmp); chmod 755 "$B"; trap 'sudo rm -rf "$B"' EXIT
@@ -86,6 +86,34 @@ h = threading.Thread(target=r); h.start(); s.sendall(d); h.join(); s.shutdown(1)
 	ip netns exec $N "$B/wifi" "$B/fw.bin" "$B/nvram.bin" "$B/key.bin" > /tmp/two 2>&1; [ $? = 1 ] || fail "두 번째 프로그램을 막지 못함"
 	[ "$(boots)$(joins)" = 11 ] || fail "도중에 끊김"
 	quit_; ip -n $N link show wlan0 >/dev/null 2>&1 && fail "wlan0 이 남음" ;;
+inet)	# 받은 주소로 공유기 너머(10.8.0.1)의 이름 서버와 웹 서버까지 간다. 이름도 숫자도 가짜이고 밖으로 나가지 않는다
+	: > /tmp/resolv; mount --bind /tmp/resolv /etc/resolv.conf || fail "이름 서버 파일"
+	begin
+	until_ 10 ip -n $A link show ap0; ip -n $A addr add 10.9.0.1/24 dev ap0; ip -n $A link set ap0 up; ip -n $A addr add 10.8.0.1/32 dev lo
+	printf 'start 10.9.0.50\nend 10.9.0.60\ninterface ap0\nlease_file /tmp/leases\npidfile /tmp/d.pid\noption subnet 255.255.255.0\noption router 10.9.0.1\noption dns 10.8.0.1\noption lease 20\n' > /tmp/d.conf; touch /tmp/leases
+	ip netns exec $A busybox udhcpd -f /tmp/d.conf > /tmp/d.log 2>&1 &
+	mkdir /tmp/www; head -c 20000 /dev/urandom | base64 > /tmp/www/text
+	ip netns exec $A busybox httpd -f -p 10.8.0.1:80 -h /tmp/www &
+	ip netns exec $A python3 -I -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("10.8.0.1", 53))
+while True:
+    q, a = s.recvfrom(512); e = 12
+    while q[e]: e += q[e] + 1
+    e += 5; ok = q[e - 4:e - 2] == b"\0\1"
+    s.sendto(q[:2] + b"\x81\x80\0\1" + (b"\0\1" if ok else b"\0\0") + b"\0" * 4 + q[12:e] + (b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + bytes([10, 8, 0, 1]) if ok else b""), a)' &
+	until_ 10 up || fail "안 붙음"
+	ip netns exec $N busybox udhcpc -f -i wlan0 -t 6 -T 1 -s "$H/udhcpc.sh" > /tmp/c.log 2>&1 & c=$!
+	until_ 10 grep -q "주소 받음(bound)" /tmp/c.log || fail "주소를 못 받음 $(cat /tmp/c.log)"
+	[ "$(cat /etc/resolv.conf)" = "nameserver 10.8.0.1" ] || fail "이름 서버 $(cat /etc/resolv.conf)"
+	get() { ip netns exec $N busybox wget -q -T 5 -O /tmp/got http://text.test/text && cmp /tmp/got /tmp/www/text; }
+	get || fail "글을 못 받음"
+	ip netns exec $N ip monitor addr > /tmp/mon & m=$!
+	until_ 15 grep -q "주소 받음(renew)" /tmp/c.log || fail "기간을 늘리지 못함 $(cat /tmp/c.log)"
+	kill $m; grep -q "Deleted.*10\.9\." /tmp/mon && fail "기간을 늘리며 주소를 지움"
+	get || fail "기간을 늘린 뒤 글을 못 받음"
+	f drop; until_ 3 down; until_ 15 up || fail "다시 못 붙음"; get || fail "다시 붙은 뒤 글을 못 받음"
+	kill $c; quit_; grep "주소 받음" /tmp/c.log | sort | uniq -c ;;
 drop)
 	begin_
 	for i in 1 2 3; do f drop; until_ 3 down || fail "끊긴 것을 모름"; until_ 15 up || fail "다시 못 붙음"; png -c 5 -i 0.05 || fail "다시 붙은 뒤 핑"; done

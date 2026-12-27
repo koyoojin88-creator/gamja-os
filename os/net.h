@@ -5,6 +5,7 @@
 #include <sys/types.h>
 
 /* 화면 관리자가 부른다 */
+void net_first(void);			/* 화면 관리자가 떴다. 열쇠가 있으면 켠다 */
 void net_want(int on);			/* 사용자가 켰다(1), 껐다(0) */
 void net_screen(int on);		/* 화면이 켜졌다(1), 꺼졌다(0) */
 int  net_busy(void);			/* 와이파이 프로그램이 아직 돈다. 이동안 CPU 속도를 낮추거나 깊은 잠에 들지 않는다 */

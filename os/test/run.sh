@@ -95,6 +95,9 @@ sudo ip link del wlan0; printf 'TIME\t1\nCARD\tusb\nP\tx\n' > /tmp/board.txt; sl
 kill $B; rm -f /tmp/board.url /tmp/board.new /tmp/board-*; [ $FAIL = 0 ] && echo "전광판 받기 시험 통과"
 kill -0 $W && echo "화면 관리자 살아 있음"; ps -o rss=,args= --ppid $W
 c "sound bell" 0.6; c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
+# 열쇠가 있으면 화면 관리자가 뜰 때 와이파이도 저절로 켜진다(열쇠가 없을 때 꺼진 채 시작하는 것은 위의 '처음')
+n=$(wc -l < /tmp/wifi-runs); WM_HEADLESS=1 /os/wm 2> "$S/wm2.log" & W=$!
+sleep 1.2; is start "다시 뜬 직후"; [ "$(wc -l < /tmp/wifi-runs)" = "$n" ] || bad "시작 화면 동안 띄움"; sleep 2.6; is on-52 "켤 때 저절로"; c quit; wait $W; echo "wm 다시 끝 코드 $?"
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"
 st off12 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
 sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; rm -f "$O/os/apps/ring/app" "$O/os/apps/ring/name"; rmdir "$O/os/apps/ring"; exit $FAIL

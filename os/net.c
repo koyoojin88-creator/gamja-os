@@ -2,7 +2,7 @@
 /*
  * 와이파이 프로그램(/os/wifi/wifi)을 화면에 맞춰 띄우고 끝낸다. 붙고 다시 붙고 주소를 받는 것은 그 프로그램이 한다(docs/wifi.md).
  *
- * 사용자가 켜 두었고 화면이 켜져 있을 때만 돈다. 화면을 끄면 끝내라고 시키고, 끝날 때까지 net_busy 가 1 이다.
+ * 열쇠가 폰에 있으면 켜진 채로 시작한다. 사용자가 끄면 화면 관리자가 다시 뜰 때까지 꺼 둔다. 켜 두었고 화면이 켜져 있을 때만 돈다. 화면을 끄면 끝내라고 시키고, 끝날 때까지 net_busy 가 1 이다.
  * 붙어 있으려면 통신 칩이 켜져 있어야 해서, 화면을 끈 폰 전체보다 전기를 많이 쓴다.
  *
  * 상태는 /tmp/wifi.state 에 여덟 글자로 적는다. 프로그램이 도는 동안은 프로그램이, 아닐 때는 여기서 적는다:
@@ -25,6 +25,7 @@
 #define LOG "/tmp/wifi.log"
 #define STATE "/tmp/wifi.state"
 enum { AFTER = 300 };		/* ms. 화면과 터치가 다 켜진 뒤에 띄운다. 함께 켜면 터치가 평균 17ms 늦었고(2026-12-26), 잠깐 보고 끌 때는 칩을 켜지 않아도 된다 */
+enum { FIRST = 2000 };		/* ms. 화면 관리자가 뜰 때는 시작 화면(1.3초)과 터치가 끝난 뒤에 띄운다 */
 enum { PATIENCE = 15000 };	/* ms. 끝내라고 한 뒤 이만큼 안 끝나면 죽인다. 칩을 켜는 도중이면 몇 초는 걸린다 */
 
 static int want, lit = 1, pause_ = 2000;
@@ -104,6 +105,12 @@ void net_want(int on)
 	if (!on || kill_at)	/* 끝나는 데 1초쯤 걸리니 화면에는 먼저 보인다 */
 		put(on ? "start" : "off", 0);
 	settle();
+}
+
+void net_first(void)
+{
+	hold = ui_ms() + FIRST;
+	net_want(!access(KEY, R_OK));
 }
 
 void net_screen(int on)

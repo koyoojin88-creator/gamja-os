@@ -6,7 +6,7 @@
  * 버튼(GPIO): 홈 = 홈으로(홈 화면에서는 고른 앱 열기), 볼륨 위/아래 = 앞/뒤로 고르기, 전원 = 화면 끄고 켜기(불, 화면 회로, 터치 칩까지).
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
  *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
- *   wifi on|off(화면을 끄면 저절로 쉬고 켜면 다시 붙는다),
+ *   wifi on|off(열쇠가 있으면 켜진 채로 시작한다. 화면을 끄면 저절로 쉬고 켜면 다시 붙는다),
  *   sound bell(이어폰으로 딩동), sound stop,
  *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 켤 수 있으면 기본이 on), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
  * 소켓을 쓰지 않고 파일 번호를 물려주는 것으로 앱과 잇는다(처음에는 커널의 네트워크가 꺼져 있었다).
@@ -852,7 +852,7 @@ int main(void)
 	}
 	unlink(CMD_FIFO);
 	mkfifo(CMD_FIFO, 0600);
-	net_want(0);
+	net_first();
 	cmd = open(CMD_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);	/* RDWR 이면 쓰는 쪽이 닫아도 끝으로 읽히지 않는다 */
 
 	struct app *home = app_start("home");

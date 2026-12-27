@@ -23,7 +23,7 @@ gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash
 # 소리 프로그램은 진짜 sound.c 에 흉내 회로를 이은 것이다. 소리는 나지 않는다
 export FAKE="$(mktemp -d)"
 gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -pthread -static -o "$O/os/sound" "$H/../sound/sound.c" "$H/../sound/test/fake.c" -lm || exit 1
-WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
+TIMER_TEST="1000 2" WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
 c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
 sleep 2.5
 c "shot $S/1-home.ppm"; c "key next"; c "shot $S/2-home-next.ppm"
@@ -66,6 +66,16 @@ c "sound bell" 0.6; c "key power" 1.8; st off10 "화면을 꺼도"; long "화면
 mkdir -p "$O/os/apps/ring"; printf '소리 시험\n' > "$O/os/apps/ring/name"	# 여기서 만든다. 먼저 있으면 홈의 아이콘 자리가 밀린다
 gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/ring/app" "$H/test/ring.c" "$H/ui.c" -lm || FAIL=1
 c "launch ring"; c "key home" 1.1; st on11 "뒤에 있는 앱"; sleep 1.6; st off11 "뒤에 있는 앱 끝"
+# 타이머(1분을 1초로, 종은 두 번까지): 멈추면 안 울림 → 앱이 뒤에 있고 화면이 꺼져도 끝나면 화면을 켜고 울림 → 버튼에 꺼짐 → 아무도 안 끄면 스스로 끄고 화면도 끔 → 그만
+F0=$FAIL; tm() { echo "타이머 시험 실패: $*"; cat "$S/wm.log"; FAIL=1; }
+black() { c "shot $S/m0.ppm" 0.3; [ "$(tail -c 460800 "$S/m0.ppm" | tr -d '\0' | wc -c)" = 0 ]; }
+stay() { [ "$(grep -c '^clock: 깊은 잠 막음' "$S/wm.log") $(grep -c '^clock: 깊은 잠 막지 않음' "$S/wm.log")" = "$1" ] || tm "$2: 깊은 잠 막기"; }
+c "launch clock"; tap 240 459; c "shot $S/m1-set.ppm"; tap 122 348; tap 122 348; c "shot $S/m2-five.ppm" 0.2; stay "0 0" "시작 전"
+tap 160 402; c "shot $S/m3-run.ppm" 0.3; stay "1 0" 시작; tap 237 402; stay "1 1" 멈춤; c "shot $S/m4-pause.ppm"; sleep 5; st off11 "멈췄는데 울림"
+tap 237 402; c "key home"; c "key power"; black || tm "화면이 안 꺼짐"; st off11 "일찍 울림"; sleep 3.2; st on12 "뒤에서 안 울림"; black && tm "화면이 안 켜짐"; c "shot $S/m5-ring.ppm" 0.2
+c "key next" 0.5; st off12 "버튼에 안 꺼짐"; c "shot $S/m6-stopped.ppm"; black && tm "버튼으로 껐는데 화면도 꺼짐"; stay "2 2" "끈 뒤"
+tap 160 402; c "key power"; sleep 5.4; st on13 "화면 끈 채"; black && tm "두 번째에 화면이 안 켜짐"; sleep 8.5; st off14 "스스로 안 끝남"; black || tm "아무도 안 만졌는데 화면이 켜진 채"; stay "3 3" "스스로 끝난 뒤"
+c "key power"; c "shot $S/m7-ended.ppm"; tap 160 402; tap 80 459; c "shot $S/m8-tab.ppm"; tap 240 459; tap 80 402; sleep 5; st off14 "그만뒀는데 울림"; stay "4 4" 그만; [ $FAIL = "$F0" ] && echo "타이머 시험 통과"
 # 전광판: 결과 폴더에 board.txt 가 있으면 카드를 하나씩 넘기며 뜬다(꾸민 값은 os/apps/board/board-demo.sh)
 if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
@@ -99,5 +109,5 @@ c "sound bell" 0.6; c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
 n=$(wc -l < /tmp/wifi-runs); WM_HEADLESS=1 /os/wm 2> "$S/wm2.log" & W=$!
 sleep 1.2; is start "다시 뜬 직후"; [ "$(wc -l < /tmp/wifi-runs)" = "$n" ] || bad "시작 화면 동안 띄움"; sleep 2.6; is on-52 "켤 때 저절로"; c quit; wait $W; echo "wm 다시 끝 코드 $?"
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"
-st off12 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
+st off15 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
 sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; rm -f "$O/os/apps/ring/app" "$O/os/apps/ring/name"; rmdir "$O/os/apps/ring"; exit $FAIL

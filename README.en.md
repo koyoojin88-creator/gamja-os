@@ -12,7 +12,7 @@ Write-ups:
 
 [한국어](README.md)
 
-![Screens captured in a virtual machine: splash, clock, device status, two desk-board cards](docs/img/screens.png)
+![Screens captured in a virtual machine: splash, timer, device status, two desk-board cards](docs/img/screens.png)
 
 These screens were captured in a virtual machine. The values on the desk board are made up.
 
@@ -29,12 +29,12 @@ As of 2026-12-26. This is an early hobby project and does not replace a daily ph
 | Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time (with the screen off, 157 mA → 112 mA, before the unused clocks and the display pipeline were turned off) |
 | Clocks of unused blocks (SPI, audio, serial, NAND) | turned off at start, saves 5–6 mA |
 | USB to a computer (serial shell, file push) | works |
-| Home screen, clock, device status, desk board, drawing pad, Wi-Fi app | works |
+| Home screen, clock with a timer, device status, desk board, drawing pad, Wi-Fi app | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Setting the clock at start | works, from the values iOS left in the power chip. The boot and deploy scripts on the computer set it again |
 | Wi-Fi | joins a home access point (WPA2) and fetches pages at about 1.1 MB/s. It joins by itself once the access point key is on the phone; it rests while the screen is off and is back a little over 3 seconds after the screen comes on. Needs [firmware taken from your own phone](#wi-fi-firmware). There is no web browser |
-| Sound | test tones through the earphones, left/right and volume correct; an app can play a quiet chime with `app_sound("bell")`; no bundled app uses it yet, and music files cannot be played |
+| Sound | test tones through the earphones, left/right and volume correct; the timer ends with a quiet chime, which any app can play with `app_sound("bell")`; music files cannot be played |
 | Bluetooth, camera, calls | no |
 | Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 

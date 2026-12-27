@@ -349,6 +349,20 @@ void app_wifi(int on)
 	post(&m);
 }
 
+void app_stay(int on)
+{
+	struct msg m = { .type = MSG_STAY, .y0 = on };
+
+	post(&m);
+}
+
+void app_alert(int on)
+{
+	struct msg m = { .type = MSG_ALERT, .y0 = on };
+
+	post(&m);
+}
+
 void app_sound(const char *name)
 {
 	struct msg m = { .type = MSG_SOUND };
@@ -407,8 +421,11 @@ int app_run(const App *a)
 			do {	/* 밀린 것을 다 받고 한 번만 그린다 */
 				if (read(FD_EV, &e, sizeof(e)) != sizeof(e))
 					return 0;	/* 화면 관리자가 끝냈다 */
-				if (e.type == EV_FOCUS)
+				if (e.type == EV_FOCUS) {
 					focus = e.code;
+					if (focus)
+						next = ui_ms();	/* 뒤에서 길게 쉬던 중일 수 있다 */
+				}
 				else if (e.type == EV_KEY && a->key)
 					a->key(e.code);
 				else if (e.type == EV_TOUCH)
@@ -417,6 +434,7 @@ int app_run(const App *a)
 		} else {
 			if (a->tick)
 				a->tick();
+			gap = focus ? a->interval : a->bg_interval;	/* tick 이 바꿨을 수 있다 */
 			next = ui_ms() + (gap ? gap : 1000);
 		}
 		if (!focus)

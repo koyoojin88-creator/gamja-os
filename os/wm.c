@@ -44,7 +44,7 @@
 struct app {
 	char name[20], title[32];
 	pid_t pid;
-	int ev, msg;
+	int ev, msg, stay;	/* stay: 깊은 잠에 들지 말아 달라고 했다 */
 	uint32_t *surf;
 };
 static struct app apps[MAX_APPS], *front;
@@ -284,15 +284,18 @@ static struct app *app_start(const char *name)
 	return a;
 }
 
+static struct app *ringer;		/* 지금 알리고 있는 앱 */
 static void app_free(struct app *a)
 {
+	if (ringer == a)
+		ringer = NULL;
 	close(a->ev);
 	close(a->msg);
 	munmap(a->surf, SCR_W * APP_H * 4);
 	a->pid = 0;
 }
 
-static void cpu_up(void), cpu_down(void);
+static void cpu_up(void), cpu_down(void), key(int k);
 static void play(const char *name)
 {
 	if (name[0])
@@ -303,9 +306,52 @@ static void play(const char *name)
 	}
 }
 
+/* ---- 알림 ----
+ * 앱이 app_alert 로 부르면 화면을 켜고 그 앱을 앞으로 보낸다. 아무도 만지지 않은 채 끝나면 화면을 도로 끈다 */
+static int ringer_lit;			/* 알리느라 화면을 켰고 아직 아무도 만지지 않았다 */
+static void switch_to(struct app *a, int dir);
+
+static void alert(struct app *a, int on)
+{
+	if (on && ringer != a) {
+		ringer = a;
+		ringer_lit = screen_off;
+		if (screen_off)
+			cpu_up();
+		switch_to(a, 1);
+		if (screen_off)
+			key(KEY_POWER);
+	} else if (!on && ringer == a) {
+		ringer = NULL;
+		if (ringer_lit && !screen_off)
+			key(KEY_POWER);
+	}
+}
+
+/* 사람이 버튼을 눌렀다. 알리는 중이면 어느 버튼이든 알림부터 끝낸다 */
+static void press(int k)
+{
+	struct app *a = ringer;
+
+	ringer = NULL;
+	if (a)
+		tell(a, EV_KEY, KEY_POWER);
+	if (!a || k == KEY_HOME || k == KEY_POWER)
+		key(k);
+}
+
+static int staying(void)
+{
+	for (int i = 0; i < MAX_APPS; i++)
+		if (apps[i].pid && apps[i].stay)
+			return 1;
+	return 0;
+}
+
 static void pump(struct app *a)
 {
 	struct msg m;
+	int ring = -1;
 	char want[20] = "";
 	int y0 = APP_H, y1 = 0;
 
@@ -321,6 +367,12 @@ static void pump(struct app *a)
 		} else if (m.type == MSG_SOUND) {
 			m.name[sizeof(m.name) - 1] = 0;
 			play(m.name);
+		} else if (m.type == MSG_STAY) {
+			if (a->stay != (m.y0 == 1))
+				fprintf(stderr, "%s: 깊은 잠 %s\n", a->name, a->stay ? "막지 않음" : "막음");
+			a->stay = m.y0 == 1;
+		} else if (m.type == MSG_ALERT) {
+			ring = m.y0 == 1;
 		}
 	}
 	if (a == front && y0 < y1)
@@ -329,6 +381,8 @@ static void pump(struct app *a)
 		extern void launch(const char *);
 		launch(want);
 	}
+	if (ring >= 0)
+		alert(a, ring);
 }
 
 static void switch_to(struct app *a, int dir)
@@ -510,7 +564,7 @@ static void pressed(int i)
 	if (ui_ms() < deaf)
 		return;
 	fprintf(stderr, "버튼 %s\n", BTN[i].name);
-	key(BTN[i].key);
+	press(BTN[i].key);
 }
 
 /* linux/input.h 는 KEY_HOME 같은 이름이 우리 것과 겹쳐서 필요한 것만 적는다 */
@@ -593,8 +647,13 @@ static void deep_check(void)
 			deep_at = -1;		/* 꺼지면 그때부터 센다 */
 		return;
 	}
-	if (!deep_on || !deep_at || net_busy() || sound_busy())
+	if (!deep_on || !deep_at)
 		return;
+	if (net_busy() || sound_busy() || staying()) {	/* 다 끝나면 처음부터 센다. 지난 시각을 두면 큰 고리가 쉬지 않고 돈다 */
+		deep_at = -1;
+		deep_gone = 0;
+		return;
+	}
 	if (deep_at < 0)
 		deep_at = ui_ms() + DEEP_GAP;
 	if (ui_ms() < deep_at)
@@ -611,6 +670,7 @@ static void touched(int what, int x, int y)
 {
 	static pid_t owner;
 
+	ringer_lit = 0;
 	if (what == T_DOWN)
 		owner = front && !screen_off && !dark && y >= BAR_H ? front->pid : 0;
 	if (front && owner && front->pid == owner && !screen_off)
@@ -723,7 +783,7 @@ static void command(char *s)
 	if (!strncmp(s, "key ", 4)) {
 		for (int i = 0; i < 4; i++)
 			if (!strcmp(s + 4, BTN[i].name))
-				key(BTN[i].key);
+				press(BTN[i].key);
 	} else if (!strncmp(s, "launch ", 7)) {
 		launch(s + 7);
 	} else if (!strncmp(s, "touch ", 6)) {
@@ -751,7 +811,7 @@ static void command(char *s)
 	} else if (!strcmp(s, "deep off")) {
 		deep_set(0);
 	} else if (!strcmp(s, "deep try")) {
-		if (screen_off && deep_can() && !net_busy() && !sound_busy())
+		if (screen_off && deep_can() && !net_busy() && !sound_busy() && !staying())
 			deep(1);
 		else
 			fprintf(stderr, "깊은 잠을 해 볼 수 없음\n");

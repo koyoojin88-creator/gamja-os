@@ -76,6 +76,9 @@ tap 237 402; c "key home"; c "key power"; black || tm "화면이 안 꺼짐"; st
 c "key next" 0.5; st off12 "버튼에 안 꺼짐"; c "shot $S/m6-stopped.ppm"; black && tm "버튼으로 껐는데 화면도 꺼짐"; stay "2 2" "끈 뒤"
 tap 160 402; c "key power"; sleep 5.4; st on13 "화면 끈 채"; black && tm "두 번째에 화면이 안 켜짐"; sleep 8.5; st off14 "스스로 안 끝남"; black || tm "아무도 안 만졌는데 화면이 켜진 채"; stay "3 3" "스스로 끝난 뒤"
 c "key power"; c "shot $S/m7-ended.ppm"; tap 160 402; tap 80 459; c "shot $S/m8-tab.ppm"; tap 240 459; tap 80 402; sleep 5; st off14 "그만뒀는데 울림"; stay "4 4" 그만; [ $FAIL = "$F0" ] && echo "타이머 시험 통과"
+# 화면을 막 켰으면 0.6초 쉬었다 낸다. 그사이 그만두면 안 낸다
+c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.3; st off14 "화면을 켜자마자 냄"; sleep 0.6; st on15 "늦춘 소리가 안 남"; sleep 1.8; st off15 "늦춘 소리 끝"
+c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.1; c "sound stop" 1.2; st off15 "그만뒀는데 냄"
 # 전광판: 결과 폴더에 board.txt 가 있으면 카드를 하나씩 넘기며 뜬다(꾸민 값은 os/apps/board/board-demo.sh)
 if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
@@ -109,5 +112,5 @@ c "sound bell" 0.6; c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
 n=$(wc -l < /tmp/wifi-runs); WM_HEADLESS=1 /os/wm 2> "$S/wm2.log" & W=$!
 sleep 1.2; is start "다시 뜬 직후"; [ "$(wc -l < /tmp/wifi-runs)" = "$n" ] || bad "시작 화면 동안 띄움"; sleep 2.6; is on-52 "켤 때 저절로"; c quit; wait $W; echo "wm 다시 끝 코드 $?"
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"
-st off15 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
+st off16 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
 sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; rm -f "$O/os/apps/ring/app" "$O/os/apps/ring/name"; rmdir "$O/os/apps/ring"; exit $FAIL

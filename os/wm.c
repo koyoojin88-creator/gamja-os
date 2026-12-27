@@ -300,10 +300,9 @@ static void play(const char *name)
 {
 	if (name[0])
 		cpu_up();		/* 화면이 꺼져 있었으면 낮춘 속도와 전압부터 되돌린다. 소리가 끝나면 reap 이 다시 낮춘다 */
-	if (sound_play(name)) {
+	if (sound_play(name))
 		fprintf(stderr, "모르는 소리 %s\n", name);
-		cpu_down();
-	}
+	cpu_down();		/* 낼 소리가 없으면 도로 낮춘다 */
 }
 
 /* ---- 알림 ----
@@ -351,7 +350,8 @@ static int staying(void)
 static void pump(struct app *a)
 {
 	struct msg m;
-	int ring = -1;
+	int ring = -1, snd = 0;
+	char tone[20];
 	char want[20] = "";
 	int y0 = APP_H, y1 = 0;
 
@@ -366,7 +366,8 @@ static void pump(struct app *a)
 			net_want(m.y0 == 1);
 		} else if (m.type == MSG_SOUND) {
 			m.name[sizeof(m.name) - 1] = 0;
-			play(m.name);
+			strcpy(tone, m.name);
+			snd = 1;
 		} else if (m.type == MSG_STAY) {
 			if (a->stay != (m.y0 == 1))
 				fprintf(stderr, "%s: 깊은 잠 %s\n", a->name, a->stay ? "막지 않음" : "막음");
@@ -383,6 +384,8 @@ static void pump(struct app *a)
 	}
 	if (ring >= 0)
 		alert(a, ring);
+	if (snd)		/* 화면을 켜는 것이 먼저다(sound_hold) */
+		play(tone);
 }
 
 static void switch_to(struct app *a, int dir)
@@ -530,6 +533,7 @@ static void key(int k)
 		cpu_up();
 		dark = 1;
 		screen_off = 0;
+		sound_hold(600);
 		sem_post(&awake);		/* 여기서 터치 스레드도 칩을 켜기 시작한다 */
 		tell(front, EV_FOCUS, 1);
 		redraw();

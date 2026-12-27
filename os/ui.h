@@ -25,7 +25,7 @@ enum { KEY_PREV = 1, KEY_NEXT, KEY_HOME, KEY_POWER };
 enum { T_DOWN = 1, T_MOVE, T_UP };
 struct ev { uint32_t type, code; int32_t x, y; };
 
-enum { MSG_DAMAGE = 1, MSG_LAUNCH, MSG_WIFI };	/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라, WIFI: y0 이 1 이면 켜고 0 이면 꺼 달라 */
+enum { MSG_DAMAGE = 1, MSG_LAUNCH, MSG_WIFI, MSG_SOUND };	/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라, WIFI: y0 이 1 이면 켜고 0 이면 꺼 달라, SOUND: name 소리를 내 달라. 비었으면 그만 */
 struct msg { uint32_t type; int32_t y0, y1; char name[20]; };
 
 typedef uint32_t Color;				/* 0xAARRGGBB */
@@ -70,4 +70,5 @@ typedef struct {
 int  app_run(const App *a);			/* 왼쪽으로 쓸면 KEY_NEXT, 오른쪽으로 쓸면 KEY_PREV 로 알린다 */
 void app_launch(const char *name);
 void app_wifi(int on);
+void app_sound(const char *name);	/* "bell" 은 딩동, "" 는 그만. 뒤에 있는 앱도 부를 수 있다. 이어폰으로만 나고 0.4초쯤 늦게 시작한다 */
 #endif

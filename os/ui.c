@@ -349,6 +349,14 @@ void app_wifi(int on)
 	post(&m);
 }
 
+void app_sound(const char *name)
+{
+	struct msg m = { .type = MSG_SOUND };
+
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	post(&m);
+}
+
 /* 손가락 하나의 움직임을 누르기와 쓸어넘기기로 바꾼다 */
 static void finger(const App *a, const struct ev *e)
 {

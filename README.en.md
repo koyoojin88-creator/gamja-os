@@ -34,7 +34,7 @@ As of 2026-12-26. This is an early hobby project and does not replace a daily ph
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Setting the clock at start | works, from the values iOS left in the power chip. The boot and deploy scripts on the computer set it again |
 | Wi-Fi | joins a home access point (WPA2) and fetches pages at about 1.1 MB/s. Turned on in the app; it rests while the screen is off and is back a little over 3 seconds after the screen comes on. Needs [firmware taken from your own phone](#wi-fi-firmware). There is no web browser |
-| Sound | test tones through the earphones only, left and right correct; apps cannot use it yet |
+| Sound | test tones through the earphones, left/right and volume correct; a program that lets apps play sound is written but not yet run on the phone |
 | Bluetooth, camera, calls | no |
 | Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 
@@ -54,12 +54,13 @@ The 3GS screen at the second boot, 2026-12-13. Reflections and smudges were edit
 apps (home, clock, status, ...)    separate processes; draw into a surface, report the changed lines
 screen manager (os/wm.c)           starts apps, routes buttons and touch, shows the front app
 Wi-Fi (wifi/wifi.c)                drives the chip directly and provides wlan0; started and stopped by the screen manager
+sound (sound/sound.c)              runs only while a sound plays; turns the audio hardware on and off
 Linux 7.3.8 + 3GS support (port/)  timer and USB PHY drivers, dwc2 settings, device tree
 loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to the kernel
 patched iBSS                       booted in RAM by Trognon and ipwndfu
 ```
 
-Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), and the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md) (all Korean). Code comments are in Korean too.
+Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md), and the sound program is described in [docs/sound.md](docs/sound.md) (all Korean). Code comments are in Korean too.
 
 ## Build
 

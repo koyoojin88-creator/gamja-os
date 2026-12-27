@@ -20,6 +20,9 @@ s "on -52"; while :; do sleep 0.1; done
 E
 chmod 755 "$O/os/wifi/wifi"; rm -f "$O/os/wifi/key.bin" /tmp/wifi-runs /tmp/wifi-demo
 gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash.c" "$H/ui.c" -lm
+# 소리 프로그램은 진짜 sound.c 에 흉내 회로를 이은 것이다. 소리는 나지 않는다
+export FAKE="$(mktemp -d)"
+gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -pthread -static -o "$O/os/sound" "$H/../sound/sound.c" "$H/../sound/test/fake.c" -lm || exit 1
 WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
 c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
 sleep 2.5
@@ -49,6 +52,20 @@ tap 160 344; is off "끄는 중"; sleep 1; is off 끔; c "key power"; c "key pow
 echo 4 > /tmp/wifi-demo; tap 160 344; sleep 1; is fail4 "틀린 열쇠"; c "shot $S/w6-badkey.ppm"
 echo kill > /tmp/wifi-demo; tap 160 344; sleep 0.6; is wait1 죽음; c "shot $S/w7-wait.ppm"; : > /tmp/wifi-demo; sleep 2.5; is on-52 "죽은 뒤 다시"
 [ "$(grep -c "켬 /os/wifi/fw.bin /os/wifi/nvram.bin /os/wifi/key.bin /os/wifi/udhcpc.sh" /tmp/wifi-runs)" = 6 ] || bad "부른 꼴이나 횟수"; c "key home"
+# 소리: 냄 → 그만 → 새로 냄 → 죽으면 회로를 끔 → 멈춰 있으면 죽이고 끔 → 모르는 이름 → 화면을 꺼도 끝까지 → 뒤에 있는 앱
+sb() { echo "소리 시험 실패: $*"; cat /tmp/sound.log; FAIL=1; }
+st() { [ "$(cat $FAKE/state)$(wc -c < $FAKE/runs)" = "$1" ] || sb "$2: $(cat $FAKE/state)$(wc -c < $FAKE/runs)"; grep "위반:" /tmp/sound.log && sb "$2: 위반"; }
+long() { [ "$(stat -c %s $FAKE/out)" -gt 240000 ] || sb "$1: 끝까지 안 남"; }
+c "sound bell" 0.6; st on1 냄; sleep 1.6; st off1 "다 냄"; long 냄
+c "sound bell" 0.6; c "sound stop" 0.5; st off2 그만; c "sound stop" 0.3; st off2 "안 내는데 그만"
+c "sound bell" 0.6; c "sound bell" 0.6; st on4 "새로 냄"; sleep 1.6; st off4 "새로 낸 것이 끝남"; long "새로 냄"
+c "sound bell" 0.6; pkill -9 -x sound; sleep 0.5; st off6 "죽은 뒤 끔"
+c "sound bell" 0.6; pkill -STOP -x sound; c "sound bell" 1.5; st on7 "멈춘 것을 기다림"; sleep 1.2; st on9 "죽이고 끄고 새로 냄"; sleep 1.6; st off9 끝남
+c "sound nope" 0.3; st off9 "모르는 이름"; c "sound off" 0.3; st off9 "off 는 밖에서 못 부름"
+c "sound bell" 0.6; c "key power" 1.8; st off10 "화면을 꺼도"; long "화면을 꺼도"; c "key power"
+mkdir -p "$O/os/apps/ring"; printf '소리 시험\n' > "$O/os/apps/ring/name"	# 여기서 만든다. 먼저 있으면 홈의 아이콘 자리가 밀린다
+gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/ring/app" "$H/test/ring.c" "$H/ui.c" -lm || FAIL=1
+c "launch ring"; c "key home" 1.1; st on11 "뒤에 있는 앱"; sleep 1.6; st off11 "뒤에 있는 앱 끝"
 # 전광판: 결과 폴더에 board.txt 가 있으면 카드를 하나씩 넘기며 뜬다(꾸민 값은 os/apps/board/board-demo.sh)
 if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
@@ -77,6 +94,7 @@ echo new > /tmp/board-mode; sleep 11; got new "다시 못 받음"; n=$(wc -l < /
 sudo ip link del wlan0; printf 'TIME\t1\nCARD\tusb\nP\tx\n' > /tmp/board.txt; sleep 11; got usb "와이파이가 없는데 받음"
 kill $B; rm -f /tmp/board.url /tmp/board.new /tmp/board-*; [ $FAIL = 0 ] && echo "전광판 받기 시험 통과"
 kill -0 $W && echo "화면 관리자 살아 있음"; ps -o rss=,args= --ppid $W
-c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
+c "sound bell" 0.6; c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"
-sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; exit $FAIL
+st off12 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
+sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; rm -f "$O/os/apps/ring/app" "$O/os/apps/ring/name"; rmdir "$O/os/apps/ring"; exit $FAIL

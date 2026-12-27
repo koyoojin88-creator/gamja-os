@@ -7,6 +7,7 @@
  * 맥에서는 /tmp/wm.cmd 파이프에 한 줄씩 쓴다: key prev|next|home|power, launch 이름, touch down|move|up x y(화면 자리), shot 경로, quit,
  *   cable on|off(전원 돌보기가 알려 준다. 꽂혀 있으면 화면을 꺼도 CPU 를 늦추지 않는다),
  *   wifi on|off(화면을 끄면 저절로 쉬고 켜면 다시 붙는다),
+ *   sound bell(이어폰으로 딩동), sound stop,
  *   deep on|off(화면이 꺼지고 케이블이 빠져 있으면 깊은 잠. 켤 수 있으면 기본이 on), deep try(케이블과 상관없이 한 번 해 보고 버튼으로 깬 것처럼 켠다).
  * 소켓을 쓰지 않고 파일 번호를 물려주는 것으로 앱과 잇는다(처음에는 커널의 네트워크가 꺼져 있었다).
  */
@@ -16,6 +17,7 @@
 #include "lcd.h"
 #include "net.h"
 #include "sleep.h"
+#include "sound.h"
 #include "touch.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -290,6 +292,17 @@ static void app_free(struct app *a)
 	a->pid = 0;
 }
 
+static void cpu_up(void), cpu_down(void);
+static void play(const char *name)
+{
+	if (name[0])
+		cpu_up();		/* 화면이 꺼져 있었으면 낮춘 속도와 전압부터 되돌린다. 소리가 끝나면 reap 이 다시 낮춘다 */
+	if (sound_play(name)) {
+		fprintf(stderr, "모르는 소리 %s\n", name);
+		cpu_down();
+	}
+}
+
 static void pump(struct app *a)
 {
 	struct msg m;
@@ -305,6 +318,9 @@ static void pump(struct app *a)
 			strcpy(want, m.name);
 		} else if (m.type == MSG_WIFI && a == front) {
 			net_want(m.y0 == 1);
+		} else if (m.type == MSG_SOUND) {
+			m.name[sizeof(m.name) - 1] = 0;
+			play(m.name);
 		}
 	}
 	if (a == front && y0 < y1)
@@ -348,14 +364,13 @@ void launch(const char *name)
 	}
 }
 
-static void cpu_down(void);
 static void reap(void)
 {
 	int st;
 	pid_t pid;
 
 	while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
-		int r = net_reap(pid, st);
+		int r = sound_reap(pid, st) ? 1 : net_reap(pid, st);
 
 		if (r == 2 && chips && touch_modem_off())	/* 통신 칩을 켜 둔 채 죽었다 */
 			fprintf(stderr, "통신 칩을 끄지 못함\n");
@@ -402,9 +417,9 @@ static void cpu_up(void)
 			fprintf(stderr, "CPU 속도를 되돌리지 못함\n");
 }
 
-static void cpu_down(void)	/* 화면이나 와이파이가 도는 동안에는 낮추지 않는다 */
+static void cpu_down(void)	/* 화면이나 와이파이나 소리가 도는 동안에는 낮추지 않는다 */
 {
-	if (speed && panel && !cabled && screen_off && !net_busy() && !lcd_is_on() && (cpu_slow(1) || (volt && touch_core(1))))
+	if (speed && panel && !cabled && screen_off && !net_busy() && !sound_busy() && !lcd_is_on() && (cpu_slow(1) || (volt && touch_core(1))))
 		fprintf(stderr, "CPU 속도나 전압을 낮추지 못함\n");
 }
 
@@ -578,7 +593,7 @@ static void deep_check(void)
 			deep_at = -1;		/* 꺼지면 그때부터 센다 */
 		return;
 	}
-	if (!deep_on || !deep_at || net_busy())
+	if (!deep_on || !deep_at || net_busy() || sound_busy())
 		return;
 	if (deep_at < 0)
 		deep_at = ui_ms() + DEEP_GAP;
@@ -729,12 +744,14 @@ static void command(char *s)
 		net_want(1);
 	} else if (!strcmp(s, "wifi off")) {
 		net_want(0);
+	} else if (!strncmp(s, "sound ", 6)) {
+		play(strcmp(s + 6, "stop") ? s + 6 : "");
 	} else if (!strcmp(s, "deep on")) {
 		deep_set(1);
 	} else if (!strcmp(s, "deep off")) {
 		deep_set(0);
 	} else if (!strcmp(s, "deep try")) {
-		if (screen_off && deep_can() && !net_busy())
+		if (screen_off && deep_can() && !net_busy() && !sound_busy())
 			deep(1);
 		else
 			fprintf(stderr, "깊은 잠을 해 볼 수 없음\n");
@@ -847,7 +864,7 @@ int main(void)
 	}
 	long long bar_at = 0;
 	while (running) {
-		struct pollfd p[MAX_APPS + 4] = { { .fd = cmd, .events = POLLIN } };
+		struct pollfd p[MAX_APPS + 5] = { { .fd = cmd, .events = POLLIN } };
 		struct ev e;
 		long long now = ui_ms(), until = now + 10000;	/* 앱이 죽은 신호를 놓쳐도 이만큼 뒤에는 안다 */
 
@@ -857,6 +874,8 @@ int main(void)
 			until = deep_at;
 		if (net_due() && net_due() < until)
 			until = net_due();
+		if (sound_due() && sound_due() < until)
+			until = sound_due();
 		if (toast[0] && toast_until + 1 < until)
 			until = toast_until + 1;
 		if (keys < 0 && gpio)
@@ -866,9 +885,11 @@ int main(void)
 		p[MAX_APPS + 1] = (struct pollfd){ .fd = tp[0], .events = POLLIN };
 		p[MAX_APPS + 2] = (struct pollfd){ .fd = keys, .events = POLLIN };
 		p[MAX_APPS + 3] = (struct pollfd){ .fd = net_fd(), .events = POLLIN };
-		poll(p, MAX_APPS + 4, until > now ? until - now : 0);
+		p[MAX_APPS + 4] = (struct pollfd){ .fd = sound_fd(), .events = POLLIN };
+		poll(p, MAX_APPS + 5, until > now ? until - now : 0);
 		reap();
 		net_tick();
+		sound_tick();
 		lit_check();
 		if (keys >= 0)
 			read_keys();
@@ -902,10 +923,12 @@ int main(void)
 		if (apps[i].pid)
 			kill(apps[i].pid, SIGTERM);
 	net_want(0);
-	for (int i = 0, st; net_busy() && i < 200; i++) {	/* 와이파이가 칩을 끄고 끝나기를 10초까지 기다린다 */
+	sound_play("");
+	for (int i = 0, st; (net_busy() || sound_busy()) && i < 200; i++) {	/* 와이파이와 소리가 칩을 끄고 끝나기를 10초까지 기다린다 */
 		pid_t p = waitpid(-1, &st, WNOHANG);
 
-		if (p <= 0 || !net_reap(p, st))
+		sound_tick();
+		if (p <= 0 || (!sound_reap(p, st) && !net_reap(p, st)))
 			usleep(50000);
 	}
 	lit_wait();

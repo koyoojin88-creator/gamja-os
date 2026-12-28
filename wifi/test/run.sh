@@ -4,7 +4,7 @@
 # 시험마다 /tmp 와 네트워크를 따로 두고 한꺼번에 돌린다. 신호는 어디로도 나가지 않는다. 1분쯤 걸린다.
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"
-ALL="tools basic inet lease drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
+ALL="tools basic inet lease busy drop again cut stall held deaf refuse absent fuzz1 fuzz2 fuzz3"
 
 if [ "${1:-}" != --one ]; then
 	B=$(mktemp -d -p /var/tmp); chmod 755 "$B"; trap 'sudo rm -rf "$B"' EXIT
@@ -128,6 +128,12 @@ lease)	# 감자 OS 에서처럼 프로그램이 udhcpc 를 띄운다. 다시 붙
 	kill $m; grep -q "Deleted.*10\.9\." /tmp/mon && fail "다시 붙으며 주소를 지움"; [ "$d" = "$(dh)" ] || fail "udhcpc 가 바뀜"
 	ip -n $N link del wlan0; until_ 20 sh -c '[ $(grep -c "주소 받음(bound)" /tmp/log) = 2 ]' || fail "장치가 사라진 뒤 주소를 못 받음"; png -c 3 -i 0.1 || fail "새 장치로 핑"
 	d=$(dh); quit_; kill -0 $d 2>/dev/null && fail "udhcpc 가 남음"; grep -c "주소 받음" /tmp/log ;;
+busy)	# 집 공유기에서는 2초마다 남의 글이 온다. 글이 끊이지 않아도 신호 세기를 묻고 상태를 바꾼다
+	is() { [ "$(tr -d " " < /tmp/wifi.state)" = "$1" ]; }
+	begin; addr; ip netns exec $A ping -q -i 0.5 10.9.0.2 > /dev/null & sleep 1
+	until_ 12 is on-40 || fail "상태 $(cat /tmp/wifi.state)"
+	f rssi -70; until_ 14 is on-70 || fail "글이 오는 동안 신호 세기를 다시 묻지 않음 $(cat /tmp/wifi.state)"
+	png -c 5 -i 0.05 || fail "핑"; [ "$(boots)$(joins)" = 11 ] || fail "도중에 끊김"; quit_ ;;
 drop)
 	begin_
 	for i in 1 2 3; do f drop; until_ 3 down || fail "끊긴 것을 모름"; until_ 15 up || fail "다시 못 붙음"; png -c 5 -i 0.05 || fail "다시 붙은 뒤 핑"; done

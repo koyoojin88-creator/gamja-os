@@ -29,7 +29,7 @@ static uint8_t ram[RAMSIZE], csr[0x20], cccr[0x300];
 static uint32_t reg[0x5000 / 4], win, status, mail;
 static uint8_t want, max, tx, pmk[32];
 static int power, runs, up, linked, kr, ev = -1, ep = -1, ap = -1, cmdfd = -1, armed;
-static int glue = 1, pm, deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations;
+static int glue = 1, pm, deaf, stall, held, badkey, absent, xz, dead, failx, fuzz, slow, stale, violations, rssi = -40;
 
 double now(void)
 {
@@ -155,6 +155,8 @@ static void command(char *c)
 		failx = n;
 	else if (!strcmp(c, "slow"))		/* 명령마다 n ms 늦게 답하고 그 앞에 자료를 끼움 */
 		slow = n;
+	else if (!strcmp(c, "rssi"))		/* 신호 세기 */
+		rssi = n;
 	else if (!strcmp(c, "fuzz"))		/* 글의 n % 를 망가뜨림 */
 		fuzz = n;
 	else if (!strcmp(c, "cut")) {		/* 길이와 그 뒤집은 값이 안 맞는 글 */
@@ -252,7 +254,7 @@ static void answer(uint32_t op, uint32_t flags, const uint8_t *data, int n, int 
 	else if (op == 52)
 		unlink_ap(8);
 	else if (op == 127)
-		a[4] = -40;
+		a[4] = rssi;
 	else if (op == 162)
 		a[4] = up;
 	else if (op == 86)

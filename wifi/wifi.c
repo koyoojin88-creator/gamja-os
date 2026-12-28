@@ -32,7 +32,7 @@
 #define SECOND	1000	/* 다시 붙기 전에 쉬는 1초. 시험은 줄여서 짓는다 */
 #endif
 #define MANY	16	/* 한쪽만 바쁠 때 다른 쪽이 밀리지 않게, 한 번에 나르는 글의 수 */
-#define LOOK	10000	/* 한가할 때 이 ms 마다 신호 세기를 묻는다. 칩이 살아 있는지도 이것으로 안다 */
+#define LOOK	10000	/* 이 ms 마다 신호 세기를 묻는다. 칩이 살아 있는지도 이것으로 안다 */
 #define STUCK	5000	/* ms 동안 보낼 차례가 안 나도 물어본다. 여섯 번이면 칩이 멈춘 것으로 본다 */
 
 enum { STOP, BROKEN, LOST, NO_AP, REFUSED, NO_COUNTRY };
@@ -247,7 +247,7 @@ static int carry(void)
 			full = tries = 0;
 		else if (!full)
 			full = now();
-		if (full ? now() - full > STUCK : !in && !out && now() - asked > LOOK) {	/* 답은 하는데 끝내 자료를 안 받아 주면 다시 켠다 */
+		if (full ? now() - full > STUCK : now() - asked > LOOK) {	/* 답은 하는데 끝내 자료를 안 받아 주면 다시 켠다 */
 			int32_t rssi = 0;
 
 			ask("신호 세기", 127, &rssi, 4);

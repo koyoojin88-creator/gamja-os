@@ -60,7 +60,7 @@ ARCH=arm scripts/kconfig/merge_config.sh -m -O . .config "$P/configs/s5l8920.con
 scripts/config --set-str INITRAMFS_SOURCE "$W/initramfs.list"
 make -s ARCH=arm olddefconfig
 miss=0
-for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL GPIO_S5L8920 KEYBOARD_GPIO INPUT_EVDEV CPU_IDLE ARM_S5L8920_CPUIDLE ARM_CPU_SUSPEND CPU_PM DEVMEM KEXEC SUSPEND PM_SLEEP STRICT_KERNEL_RWX NET INET TUN UIO_PDRV_GENIRQ; do
+for s in ARCH_S5L8920 S5L8920_TIMER ARM_VIC DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE BLK_DEV_INITRD DEVTMPFS VT_CONSOLE AUTO_ZRELADDR COMPAT_32BIT_TIME FUTEX POSIX_TIMERS USB_DWC2 USB_DWC2_PERIPHERAL PHY_S5L8920_USB USB_G_SERIAL GPIO_S5L8920 KEYBOARD_GPIO INPUT_EVDEV CPU_IDLE ARM_S5L8920_CPUIDLE ARM_CPU_SUSPEND CPU_PM DEVMEM KEXEC SUSPEND PM_SLEEP STRICT_KERNEL_RWX INITRAMFS_COMPRESSION_ZSTD NET INET TUN UIO_PDRV_GENIRQ; do
 	grep -q "^CONFIG_$s=y" .config || { echo "설정 빠짐: $s"; miss=1; }
 done
 grep -q '^# CONFIG_SMP is not set' .config || { echo "SMP 가 켜져 있음"; miss=1; }
@@ -71,6 +71,10 @@ step "5. 커널 빌드"
 make -s ARCH=arm CROSS_COMPILE=$X -j"$J" zImage > "$W/kernel.log" 2>&1 || { grep -E "error|Error" "$W/kernel.log" | head -30; tail -20 "$W/kernel.log"; exit 1; }
 grep -i warning "$W/kernel.log" | grep -i s5l8920 || true
 ls -l arch/arm/boot/zImage
+# 풀린 커널과 BSS 가 0x41000000 을 넘으면 켜질 때 그 자리의 장치 트리를 지운다(로더 배치는 pack.py)
+end=$(awk '$3 == "_end" { print $1 }' System.map)
+[ -n "$end" ] && [ $((16#$end)) -le $((16#c1000000)) ] || { echo "커널이 자리를 넘는다: _end ${end:-모름}, 한도 c1000000"; exit 1; }
+echo "_end $end (한도 c1000000)"
 
 step "6. 장치 트리·로더"
 dtc -q -I dts -O dtb -o "$W/3gs.dtb" "$P/dts/s5l8920-iphone3gs.dts"

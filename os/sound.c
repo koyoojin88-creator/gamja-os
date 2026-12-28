@@ -64,7 +64,7 @@ void sound_hold(int ms) { hold = ui_ms() + ms; }
 
 int sound_play(const char *name)
 {
-	if (strcmp(name, "bell") && name[0])
+	if (strcmp(name, "bell") && strcmp(name, "music") && name[0])
 		return -1;
 	snprintf(next, sizeof(next), "%s", name);
 	if (pid && !kill_at) {

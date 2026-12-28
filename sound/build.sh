@@ -4,5 +4,5 @@
 set -euo pipefail
 H="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$1"
 for p in snd sound; do
-	arm-linux-gnueabihf-gcc -std=gnu11 -D_GNU_SOURCE -O2 -static -s -Wall -Wextra -mcpu=cortex-a8 -mfpu=neon -o "$1/$p" "$H/$p.c" "$H/hw.c" -lm
+	arm-linux-gnueabihf-gcc -std=gnu11 -D_GNU_SOURCE -O2 -static -s -Wall -Wextra -mcpu=cortex-a8 -mfpu=neon -o "$1/$p" "$H/$p.c" "$H/hw.c" $([ $p = sound ] && echo "$H/mp3.c") -lm
 done

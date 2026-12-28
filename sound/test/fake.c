@@ -7,6 +7,7 @@
  */
 #include "../hw.h"
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 static volatile uint32_t ring[FRAMES];
 volatile uint32_t *hw_ring = ring;
 static volatile int on, run, ready, loud;
+static volatile double level = 1;	/* 소리 칩에서 줄인 만큼. 1 이면 그대로 */
 static volatile long long pos;
 static long long t0;
 static pthread_t th;
@@ -40,7 +42,7 @@ static void *dma(void *x)
 			if (loud) {
 				int l = (int16_t)v, r = (int16_t)(v >> 16);
 
-				if (abs(l) > 32768 / FENCE || abs(r) > 32768 / FENCE)
+				if (fmax(abs(l), abs(r)) * level > 32768.0 / FENCE + 0.01)
 					rule(0, "소리가 울타리를 넘음"), v = 0;
 			} else {
 				v = 0;
@@ -86,7 +88,8 @@ int hw_pos(void)
 		froze = !usleep(atoi(f) * 1000);
 	return bad("pos") && pos > HZ ? -1 : pos % FRAMES;
 }
-int hw_ready(int db) { rule(on && run && pos > 32, "박자가 돌기 전에 길을 잡음"); rule(db >= -60 && db <= 0, "크기"); printf("크기 %d\n", db); usleep(60000); return !bad("ready") && (ready = 1); }
+int hw_ready(int db) { rule(on && run && pos > 32, "박자가 돌기 전에 길을 잡음"); rule(db >= -60 && db <= 0, "크기"); printf("크기 %d\n", db); level = pow(10, db / 20.0); usleep(60000); return !bad("ready") && (ready = 1); }
+int hw_level(int db) { rule(loud && db >= -60 && db <= 0, "열지 않고 크기를 바꿈"); printf("크기 %d\n", db); level = pow(10, db / 20.0); return !bad("level"); }
 int hw_unmute(void) { rule(ready, "길을 잡지 않고 염"); usleep(30000); loud = 1; return !bad("unmute"); }
 int hw_mute(void) { usleep(30000); loud = 0; ready = 0; if (bad("mute")) { hw_off(); return 0; } return 1; }
 void hw_off(void) { rule(!loud || bad("mute"), "막지 않고 끔"); loud = 0; on = 0; if (!run) state("off"); }

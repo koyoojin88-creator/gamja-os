@@ -127,6 +127,14 @@ for r in (14, 25):
     d.arc([(cx - r) * K, (cy - r) * K, (cx + r) * K, (cy + r) * K], 225, 315, fill=W, width=5 * K)
 save("wifi", im)
 
+im, d = base((255, 122, 162), (206, 48, 104))
+for x, y in ((21, 45), (43, 40)):
+    d.ellipse([(x - 6.5) * K, (y - 5) * K, (x + 6.5) * K, (y + 5) * K], fill=W)
+for x, y0, y1 in ((25.7, 20, 45), (47.7, 15, 40)):
+    d.line([x * K, y0 * K, x * K, y1 * K], fill=W, width=round(3.6 * K))
+d.polygon([(x * K, y * K) for x, y in ((23.9, 18), (49.5, 12), (49.5, 20), (23.9, 26))], fill=W)
+save("music", im)
+
 # 시작 화면 로고: 싹 난 감자(os/logo/logo.py 가 만든 그림). 크기는 ui.h 의 LOGO 와 같아야 한다
 L = 168
 a = Image.open(HERE / "logo/logo.png").getchannel("A").resize((L, L), Image.LANCZOS)

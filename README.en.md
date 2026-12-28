@@ -34,7 +34,7 @@ As of 2026-12-26. This is an early hobby project and does not replace a daily ph
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Setting the clock at start | works, from the values iOS left in the power chip. The boot and deploy scripts on the computer set it again |
 | Wi-Fi | joins a home access point (WPA2) and fetches pages at about 1.1 MB/s. It joins by itself once the access point key is on the phone; it rests while the screen is off and is back a little over 3 seconds after the screen comes on. Needs [firmware taken from your own phone](#wi-fi-firmware). There is no web browser |
-| Sound | test tones through the earphones, left/right and volume correct; the timer ends with a quiet chime, which any app can play with `app_sound("bell")`; music files cannot be played |
+| Sound | test tones through the earphones, left/right and volume correct; the timer ends with a quiet chime, which any app can play with `app_sound("bell")`; the music app plays MP3 files sent from the Mac (tested on the phone with silent files only) |
 | Bluetooth, camera, calls | no |
 | Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 
@@ -134,13 +134,14 @@ without going through DFU again. It still runs from RAM only.
 - [openiBoot](https://github.com/iDroid-Project/openiBoot): S5L8920 addresses and registers, the iPhone 3G touch protocol
 - [ipwndfu](https://github.com/axi0mX/ipwndfu): limera1n
 - [Pretendard](https://github.com/orioncactus/pretendard): the screen font
+- [minimp3](https://github.com/lieff/minimp3): MP3 decoding
 - Linux and busybox
 
 Code and documents were written together with Claude (Anthropic).
 
 ## License
 
-GPL-2.0-only for the kernel side, GPL-3.0-or-later for the system and apps, OFL-1.1 for the font. See [LICENSE](LICENSE).
+GPL-2.0-only for the kernel side, GPL-3.0-or-later for the system and apps, OFL-1.1 for the font, CC0 for minimp3 (MP3 decoding). See [LICENSE](LICENSE).
 
 Not affiliated with Apple Inc. "iPhone" is a trademark of Apple Inc., used only to name the compatible device.
 This repository contains no Apple firmware, fonts or software.

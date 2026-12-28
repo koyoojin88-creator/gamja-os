@@ -71,7 +71,7 @@ typedef struct {
 int  app_run(const App *a);			/* 왼쪽으로 쓸면 KEY_NEXT, 오른쪽으로 쓸면 KEY_PREV 로 알린다 */
 void app_launch(const char *name);
 void app_wifi(int on);
-void app_sound(const char *name);	/* "bell" 은 딩동, "" 는 그만. 뒤에 있는 앱도 부를 수 있다. 이어폰으로만 나고 0.4초쯤 늦게 시작한다 */
+void app_sound(const char *name);	/* "bell" 은 딩동, "music" 은 /tmp/music.play 에 적은 MP3(sound/sound.c), "" 는 그만. 뒤에 있는 앱도 부를 수 있다. 이어폰으로만 나고 0.4초쯤 늦게 시작한다 */
 void app_stay(int on);			/* 1 이면 화면이 꺼져도 깊은 잠에 들지 않게 한다. 깊은 잠에서는 앱도 멈춘다. 전기를 많이 쓰니 끝나면 꼭 0 */
 void app_wake(long long at);		/* 이 시각(1970년부터의 초)에 깊은 잠이면 깨워 달라. 0 이면 거둔다. 그때 앱이 죽어 있지도 않게 한다. 깨면 tick 이 불린다 */
 void app_alert(int on);			/* 1 이면 화면을 켜고 이 앱을 앞으로 보낸다. 그동안 버튼을 누르면 KEY_POWER 가 온다. 0 이면 이 때문에 켠 화면을 도로 끈다 */

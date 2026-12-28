@@ -1,8 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # 가상머신에서 화면 없이 화면 관리자와 앱을 돌려 그림을 떠 본다. 인자: 결과 폴더(build.sh 와 같은 곳)
+# 음악 시험(music.sh)은 따로 떼어 한꺼번에 돌린다. 둘은 /tmp 와 /os 와 프로세스 목록을 나눠 갖지 않는다. 둘째 인자 main 이나 music 을 주면 그것만 돈다.
 set -uo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)"; O="$1/test"; S="$O/shots"; mkdir -p "$S"
+alone() { sudo unshare -mpf --mount-proc sudo -u "$(id -un)" bash "$@"; }
+if [ "${2:-all}" != in ]; then
+	C="$(mktemp -d -p /var/tmp)"; cp -r "$O/os" "$C/os"; r=0; m=""
+	if [ "${2:-all}" != main ]; then alone "$H/test/music.sh" "$C" "$S" > "$C/log" 2>&1 & m=$!; fi
+	if [ "${2:-all}" != music ]; then alone "$0" "$1" in || r=1; fi
+	if [ -n "$m" ]; then wait $m || r=1; cat "$C/log"; fi
+	rm -rf "$C"; exit $r
+fi
+sudo mount -t tmpfs -o mode=1777 none /tmp
 export TZ=KST-9
 gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/power_test" "$H/test/power_test.c" && "$O/power_test" 2>/dev/null || { echo "전원 돌보기 시험 실패"; exit 1; }
 gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/limit_test" "$H/test/limit_test.c" && "$O/limit_test" || { echo "USB 한도 시험 실패"; exit 1; }
@@ -23,7 +33,7 @@ chmod 755 "$O/os/wifi/wifi"; rm -f "$O/os/wifi/key.bin" /tmp/wifi-runs /tmp/wifi
 gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash.c" "$H/ui.c" -lm
 # 소리 프로그램은 진짜 sound.c 에 흉내 회로를 이은 것이다. 소리는 나지 않는다
 export FAKE="$(mktemp -d)"
-gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -pthread -static -o "$O/os/sound" "$H/../sound/sound.c" "$H/../sound/test/fake.c" -lm || exit 1
+gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -pthread -static -o "$O/os/sound" "$H/../sound/sound.c" "$H/../sound/mp3.c" "$H/../sound/test/fake.c" -lm || exit 1
 rm -f /tmp/clock.alarm /tmp/wm.wake; TIMER_TEST="1000 2 2" WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
 c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
 sleep 2.5
@@ -81,16 +91,18 @@ c "key power"; c "shot $S/m7-ended.ppm"; tap 160 402; tap 80 459; c "shot $S/m8-
 F0=$FAIL; am() { echo "알람 시험 실패: $*"; cat /tmp/clock.alarm "$S/wm.log"; FAIL=1; }
 al() { [ "$(cut -d' ' -f1-4 /tmp/clock.alarm)" = "$1" ] || am "$2: $(cat /tmp/clock.alarm)"; }
 at() { [ "$(cut -d' ' -f5 /tmp/clock.alarm)" = "$(date -d "$1" +%s)" ] || am "$2: $(cat /tmp/clock.alarm)"; }
+due() { A=$(cut -d' ' -f5 /tmp/clock.alarm); }
+when() { sleep "$(python3 -c "import time; print(max(0, $A + 0.9 - time.time()))")"; }	# 종은 1.8초 난다. 시키고 몇 초 뒤가 아니라 울릴 때에서 0.9초 뒤에 본다
 relaunch() { echo "$1" > /tmp/clock.alarm; pkill -x -f clock; sleep 0.4; c "launch clock"; tap 160 459; }	# 맞춘 것을 파일로 넣고 앱을 새로 띄운다
 c "launch clock"; tap 160 459; c "shot $S/n1-off.ppm" 0.2; tap 237 240; tap 46 288; tap 274 288; tap 198 288; al "0 8 1 0" "시각 바꾸기"
 tap 160 336; tap 160 402; al "1 8 1 1" 켬; h=$(date +%H%M); at "$([ "${h#0}" -lt 801 ] && echo today || echo tomorrow) 08:01" "다음 차례"; c "shot $S/n2-on.ppm" 0.2; tap 80 459; c "shot $S/n3-tab.ppm" 0.2; tap 160 459
 grep -q '^clock: [0-9]*초 뒤에 깨우기' "$S/wm.log" || am "화면 관리자에 안 맡김"; [ "$(cat /tmp/wm.wake)" = clock ] || am "맡긴 앱을 안 적음"
 tap 160 402; al "0 8 1 1" 끔; grep -q '^clock: 깨우기 없음' "$S/wm.log" || am "안 거둠"; [ -s /tmp/wm.wake ] && am "거뒀는데 적혀 있음"; stay "4 4" "알람은 깊은 잠을 막지 않는다"
-r=$(date -d '+3 hours' '+%-H %-M'); relaunch "1 $r 1 $(($(date +%s) + 5))"; c "key home"; c "key power"; black || am "화면이 안 꺼짐"; st off14 "일찍 울림"; sleep 3; st on15 "안 울림"; black && am "화면이 안 켜짐"; c "shot $S/n4-ring.ppm" 0.2; stay "5 4" "울리는 동안"
+r=$(date -d '+3 hours' '+%-H %-M'); relaunch "1 $r 1 $(($(date +%s) + 5))"; due; c "key home"; c "key power"; black || am "화면이 안 꺼짐"; st off14 "일찍 울림"; when; st on15 "안 울림"; black && am "화면이 안 켜짐"; c "shot $S/n4-ring.ppm" 0.2; stay "5 4" "울리는 동안"
 c "key next" 0.5; st off15 "버튼에 안 꺼짐"; al "1 $r 1" "매일이면 켜진 채"; [ "$(cut -d' ' -f5 /tmp/clock.alarm)" -gt "$(($(date +%s) + 9000))" ] || am "다음 차례로 안 넘어감"; stay "5 5" "끈 뒤"
-relaunch "1 $r 0 $(($(date +%s) + 4))"; c "key power"; sleep 3; st on16 "한 번짜리"; sleep 9; st off17 "스스로 안 끝남"; black || am "화면이 켜진 채"; al "0 $r 0" "한 번이면 꺼짐"; c "key power"; c "shot $S/n5-ended.ppm"; black && am "버튼에 안 켜짐"
+relaunch "1 $r 0 $(($(date +%s) + 4))"; due; c "key power"; when; st on16 "한 번짜리"; sleep 9; st off17 "스스로 안 끝남"; black || am "화면이 켜진 채"; al "0 $r 0" "한 번이면 꺼짐"; c "key power"; c "shot $S/n5-ended.ppm"; black && am "버튼에 안 켜짐"
 relaunch "1 $r 0 $(($(date +%s) - 700))"; sleep 1; st off17 "늦었는데 울림"; al "0 $r 0" "늦은 것"; c "shot $S/n6-late.ppm"
-relaunch "1 $r 0 $(($(date +%s) + 16))"; c "key home" 10.5; pkill -9 -x -f clock; sleep 5; st on18 "죽은 뒤 안 울림"; c "key next" 0.5; st off18 "다시 뜬 것이 안 꺼짐"
+relaunch "1 $r 0 $(($(date +%s) + 16))"; due; c "key home" 10.5; pkill -9 -x -f clock; when; st on18 "죽은 뒤 안 울림"; c "key next" 0.5; st off18 "다시 뜬 것이 안 꺼짐"
 [ $FAIL = "$F0" ] && echo "알람 시험 통과"
 # 화면을 막 켰으면 0.6초 쉬었다 낸다. 그사이 그만두면 안 낸다
 c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.3; st off18 "화면을 켜자마자 냄"; sleep 0.6; st on19 "늦춘 소리가 안 남"; sleep 1.8; st off19 "늦춘 소리 끝"

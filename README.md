@@ -33,7 +33,7 @@
 | 배터리 | 잔량, 전압, 전류, 온도, 충전 상태를 읽어 기기 상태 앱에 보인다 |
 | 켤 때 시계 맞추기 | 된다. iOS 가 전원 칩에 남긴 값을 읽는다. 컴퓨터에서 부팅하거나 새 판을 올리는 도구를 쓰면 그때 다시 맞춘다 |
 | 와이파이 | 집 공유기(WPA2)에 붙어 인터넷에서 글을 받는다. 초당 약 1.1MB 다. 폰에 공유기 열쇠를 올려 두면 저절로 붙고, 화면을 끄면 쉬고 켜면 3초 남짓 뒤에 다시 붙는다. 자기 폰에서 꺼낸 펌웨어가 있어야 한다([와이파이 펌웨어 꺼내기](#와이파이-펌웨어-꺼내기)). 웹 브라우저는 없다 |
-| 소리 | 이어폰으로 시험음이 난다. 좌우와 크기 조절이 맞는다. 타이머가 끝나면 작은 종소리가 난다. 앱에서는 `app_sound("bell")` 로 부른다. 음악 파일은 틀지 못한다 |
+| 소리 | 이어폰으로 시험음이 난다. 좌우와 크기 조절이 맞는다. 타이머가 끝나면 작은 종소리가 난다. 앱에서는 `app_sound("bell")` 로 부른다. 음악 앱이 맥에서 넣은 MP3 를 튼다(폰에서는 소리 없는 곡으로만 확인했다) |
 | 블루투스, 카메라, 통화 | 안 된다 |
 | 리눅스가 켜진 동안의 충전 | 컴퓨터에 꽂으면 된다(USB 한도 450mA, 92% 에서 배터리로 +267mA). 벽 충전기는 데이터 선 전압으로 가려 450mA 까지 올린다. 둘로 시험해 하나는 충전됐고, 하나는 힘에 부쳐 100mA 로 떨어져 충전되지 않았다 |
 
@@ -158,13 +158,14 @@ int main(void) { return app_run(&(App){ .interval = 1000, .draw = draw, .key = k
 - [openiBoot](https://github.com/iDroid-Project/openiBoot): S5L8920 의 주소와 레지스터, 아이폰 3G 터치 칩과 대화하는 절차
 - [ipwndfu](https://github.com/axi0mX/ipwndfu): limera1n
 - [Pretendard](https://github.com/orioncactus/pretendard): 화면 글꼴
+- [minimp3](https://github.com/lieff/minimp3): MP3 풀기
 - 리눅스, busybox
 
 코드와 문서는 Claude(Anthropic)와 함께 썼다.
 
 ## 라이선스
 
-커널 쪽은 GPL-2.0-only, 시스템과 앱은 GPL-3.0-or-later, 글꼴은 OFL-1.1 이다. 자세한 것은 [LICENSE](LICENSE)에 있다.
+커널 쪽은 GPL-2.0-only, 시스템과 앱은 GPL-3.0-or-later, 글꼴은 OFL-1.1, MP3 를 푸는 minimp3 는 CC0 이다. 자세한 것은 [LICENSE](LICENSE)에 있다.
 
 애플과 관계없는 개인 프로젝트다. iPhone 은 Apple Inc. 의 상표이고, 여기서는 되는 기기를 가리키는 데만 쓴다. 애플의 펌웨어, 글꼴, 소프트웨어는 이 저장소에 없다.
 

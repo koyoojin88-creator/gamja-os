@@ -22,7 +22,7 @@ for t in arm test; do
 	# 와이파이 펌웨어와 이 폰의 설정값도 쓰는 사람이 꺼낸다(wifi/fetch_ios.sh). 없으면 앱이 "파일이 없어요"로 보인다. 공유기 열쇠는 넣지 않는다(wifi/send_key.sh)
 	mkdir -p "$D/wifi"; cp "$H/../wifi/udhcpc.sh" "$D/wifi/"; W_="$H/../dl/ios-wifi"
 	if [ $t = arm ]; then
-		$CC $F -o "$D/sound" "$H/../sound/sound.c" "$H/../sound/hw.c" -lm
+		$CC $F -o "$D/sound" "$H/../sound/sound.c" "$H/../sound/mp3.c" "$H/../sound/hw.c" -lm
 		$CC $F -o "$D/wifi/wifi" "$H/../wifi/wifi.c" "$H/../wifi/chip.c" "$H/../wifi/bus.c" "$H/touch.c"
 		[ ! -f "$W_/fw.bin" ] || install -m 600 "$W_/fw.bin" "$W_/nvram.bin" "$D/wifi/"
 	fi

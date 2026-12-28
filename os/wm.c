@@ -45,6 +45,8 @@ struct app {
 	char name[20], title[32];
 	pid_t pid;
 	int ev, msg, stay;	/* stay: 깊은 잠에 들지 말아 달라고 했다 */
+	time_t wake;		/* 이때 깨워 달라고 했다. 0 이면 없다 */
+	long long born;
 	uint32_t *surf;
 };
 static struct app apps[MAX_APPS], *front;
@@ -279,6 +281,7 @@ static struct app *app_start(const char *name)
 	close(msg[1]);
 	a->ev = ev[1];
 	a->msg = msg[0];
+	a->born = ui_ms();
 	fcntl(a->ev, F_SETFL, O_NONBLOCK);
 	fcntl(a->msg, F_SETFL, O_NONBLOCK);
 	return a;
@@ -347,6 +350,55 @@ static int staying(void)
 	return 0;
 }
 
+/* ---- 정한 때에 깨우기 ----
+ * 앱이 app_wake 로 맡긴 시각에 폰이 깊이 자고 있으면 전원 칩의 알람으로 깨운다. 맡긴 앱의 이름은 파일에도 적어, 화면 관리자가
+ * 다시 뜨면 그 앱을 뒤에서 도로 띄운다(시각은 앱이 스스로 기억했다가 다시 맡긴다). /tmp 라 전원이 끊기거나 커널을 갈아타면 사라진다 */
+#define WAKE_FILE "/tmp/wm.wake"
+enum { WAKE_NEAR = 30 };	/* 이보다 가까우면 자지 않고 기다린다. 잠드는 사이에 때가 지나면 깨울 것이 없다 */
+
+static time_t wake_next(void)
+{
+	time_t t = 0;
+
+	for (int i = 0; i < MAX_APPS; i++)
+		if (apps[i].pid && apps[i].wake && (!t || apps[i].wake < t))
+			t = apps[i].wake;
+	return t;
+}
+
+static void wake_save(void)
+{
+	FILE *f = fopen(WAKE_FILE ".new", "w");
+
+	if (!f)
+		return;
+	for (int i = 0; i < MAX_APPS; i++)
+		if (apps[i].pid && apps[i].wake)
+			fprintf(f, "%s\n", apps[i].name);
+	if (!fclose(f))
+		rename(WAKE_FILE ".new", WAKE_FILE);
+}
+
+static void wake_load(void)
+{
+	char b[MAX_APPS * 20], *save, *n;
+
+	if (ui_read_file(WAKE_FILE, b, sizeof(b)) <= 0)
+		return;
+	for (n = strtok_r(b, "\n", &save); n; n = strtok_r(NULL, "\n", &save))
+		if (!app_find(n) && !app_start(n))
+			fprintf(stderr, "깨울 때를 맡긴 앱 %s 을 띄우지 못함\n", n);
+}
+
+static void wake_set(struct app *a, time_t t)
+{
+	if (a->wake == t)
+		return;
+	a->wake = t;
+	fprintf(stderr, t ? "%s: %lld초 뒤에 깨우기\n" : "%s: 깨우기 없음\n", a->name, (long long)(t - time(NULL)));
+	wake_save();
+}
+
 static void pump(struct app *a)
 {
 	struct msg m;
@@ -372,6 +424,8 @@ static void pump(struct app *a)
 			if (a->stay != (m.y0 == 1))
 				fprintf(stderr, "%s: 깊은 잠 %s\n", a->name, a->stay ? "막지 않음" : "막음");
 			a->stay = m.y0 == 1;
+		} else if (m.type == MSG_WAKE) {
+			wake_set(a, m.y0 > 0 ? m.y0 : 0);
 		} else if (m.type == MSG_ALERT) {
 			ring = m.y0 == 1;
 		}
@@ -446,7 +500,13 @@ static void reap(void)
 				show_toast(t);
 			}
 			int was_front = a == front, was_home = !strcmp(a->name, "home");
+			int owed = a->wake && ui_ms() - a->born > 10000;	/* 띄우자마자 죽는 것을 되풀이하지는 않는다 */
+			char name[sizeof(a->name)];	/* app_start 가 같은 칸을 다시 쓴다 */
+
+			strcpy(name, a->name);
 			app_free(a);
+			if (owed && !app_start(name))
+				fprintf(stderr, "%s 을 다시 띄우지 못함\n", name);
 			if (was_home)
 				app_start("home");
 			if (was_front) {
@@ -603,7 +663,7 @@ static void buttons(void)
 
 /* ---- 깊은 잠 ----
  * 화면이 꺼지고 케이블이 빠진 것을 5초 간격으로 두 번 보면 잠든다. 그사이 전원 돌보기가 USB 를 끊는다.
- * 버튼으로 깨면 화면을 켜고, 케이블이 꽂혀 깼으면 화면은 끈 채 둔다. 잠들지 못하면 화면을 다시 켤 때까지 그만둔다 */
+ * 버튼으로 깨면 화면을 켜고, 케이블이 꽂혔거나 앱이 맡긴 때가 되어 깼으면 화면은 끈 채 둔다(알릴 앱은 스스로 켠다). 잠들지 못하면 화면을 다시 켤 때까지 그만둔다 */
 enum { DEEP_GAP = 5000 };
 static int deep_on, deep_gone;
 static long long deep_at;	/* 다음에 볼 때. 0 이면 보지 않는다 */
@@ -623,19 +683,33 @@ static void deep_set(int on)
 
 static void deep(int try)
 {
+	time_t at = wake_next(), left = at ? at - time(NULL) : 0;
 	double s = 0;
-	int r;
+	int r, rang;
 
 	lit_wait();
 	cpu_up();
+	if (touch_alarm(left > 0 ? left : 0)) {		/* 못 깨울 바에는 자지 않는다. 다음에 다시 해 본다 */
+		fprintf(stderr, "전원 칩에 알람을 걸지 못함\n");
+		if (at) {
+			cpu_down();
+			deep_gone = 0;
+			return;
+		}
+	}
 	r = cpu_is_slow() ? -1 : deep_sleep(&s);
+	touch_alarm(0);
 	cabled = battery_power() == 1;
+	rang = !r && at && time(NULL) >= at - 5;	/* 두 시계가 1~2초 어긋날 수 있다 */
 	fprintf(stderr, r ? "깊은 잠에 들지 못함(%d)\n" : "깊은 잠에서 깨어남\n", r);
 	if (!r)
-		fprintf(stderr, "잔 시간 %.0f초, 깨운 것 %s\n", s, cabled && !try ? "케이블" : "버튼");
+		fprintf(stderr, "잔 시간 %.0f초, 깨운 것 %s\n", s, rang ? "알람" : cabled && !try ? "케이블" : "버튼");
+	for (int i = 0; !r && i < MAX_APPS; i++)	/* 자는 동안 앱의 시간이 멈춰 있었다. 바로 다시 보게 한다 */
+		if (apps[i].pid && apps[i].wake)
+			tell(&apps[i], EV_WAKE, 0);
 	deep_gone = 0;
 	deep_at = r ? 0 : ui_ms() + DEEP_GAP;
-	if (try || (!r && !cabled)) {
+	if (try || (!r && !cabled && !rang)) {
 		deaf = ui_ms() + 700;
 		key(KEY_POWER);
 	} else {
@@ -653,7 +727,9 @@ static void deep_check(void)
 	}
 	if (!deep_on || !deep_at)
 		return;
-	if (net_busy() || sound_busy() || staying()) {	/* 다 끝나면 처음부터 센다. 지난 시각을 두면 큰 고리가 쉬지 않고 돈다 */
+	time_t at = wake_next();
+
+	if (net_busy() || sound_busy() || staying() || (at && at - time(NULL) < WAKE_NEAR)) {	/* 다 끝나면 처음부터 센다. 지난 시각을 두면 큰 고리가 쉬지 않고 돈다 */
 		deep_at = -1;
 		deep_gone = 0;
 		return;
@@ -921,6 +997,7 @@ int main(void)
 
 	struct app *home = app_start("home");
 	splash();
+	wake_load();
 	switch_to(home, 1);
 	if (!front) {
 		fprintf(stderr, "홈 앱을 띄우지 못함\n");

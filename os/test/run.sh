@@ -7,6 +7,7 @@ export TZ=KST-9
 gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/power_test" "$H/test/power_test.c" && "$O/power_test" 2>/dev/null || { echo "전원 돌보기 시험 실패"; exit 1; }
 gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/limit_test" "$H/test/limit_test.c" && "$O/limit_test" || { echo "USB 한도 시험 실패"; exit 1; }
 gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/map_test" "$H/test/map_test.c" && "$O/map_test" || { echo "터치 클럭 시험 실패"; exit 1; }
+gcc -std=gnu11 -D_GNU_SOURCE -O2 -Wall -I"$H" -o "$O/alarm_test" "$H/test/alarm_test.c" && "$O/alarm_test" || { echo "전원 칩 알람 시험 실패"; exit 1; }
 sudo mkdir -p /os && sudo mount --bind "$O/os" /os
 mkdir -p "$O/os/apps/crash"; printf '고장 시험\n' > "$O/os/apps/crash/name"
 # 와이파이 프로그램 자리에 넣는 흉내. 신호를 받으면 1초 뒤에 끝난다. /tmp/wifi-demo 에 적은 코드로 스스로 끝날 수도 있다
@@ -23,7 +24,7 @@ gcc -std=gnu11 -D_GNU_SOURCE -g -static -o "$O/os/apps/crash/app" "$H/test/crash
 # 소리 프로그램은 진짜 sound.c 에 흉내 회로를 이은 것이다. 소리는 나지 않는다
 export FAKE="$(mktemp -d)"
 gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -pthread -static -o "$O/os/sound" "$H/../sound/sound.c" "$H/../sound/test/fake.c" -lm || exit 1
-TIMER_TEST="1000 2" WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
+rm -f /tmp/clock.alarm /tmp/wm.wake; TIMER_TEST="1000 2 2" WM_SPLASH_SHOT="$S/0-splash.ppm" WM_HEADLESS=1 /os/wm 2> "$S/wm.log" & W=$!
 c() { echo "$1" > /tmp/wm.cmd; sleep "${2:-0.6}"; }
 sleep 2.5
 c "shot $S/1-home.ppm"; c "key next"; c "shot $S/2-home-next.ppm"
@@ -76,9 +77,24 @@ tap 237 402; c "key home"; c "key power"; black || tm "화면이 안 꺼짐"; st
 c "key next" 0.5; st off12 "버튼에 안 꺼짐"; c "shot $S/m6-stopped.ppm"; black && tm "버튼으로 껐는데 화면도 꺼짐"; stay "2 2" "끈 뒤"
 tap 160 402; c "key power"; sleep 5.4; st on13 "화면 끈 채"; black && tm "두 번째에 화면이 안 켜짐"; sleep 8.5; st off14 "스스로 안 끝남"; black || tm "아무도 안 만졌는데 화면이 켜진 채"; stay "3 3" "스스로 끝난 뒤"
 c "key power"; c "shot $S/m7-ended.ppm"; tap 160 402; tap 80 459; c "shot $S/m8-tab.ppm"; tap 240 459; tap 80 402; sleep 5; st off14 "그만뒀는데 울림"; stay "4 4" 그만; [ $FAIL = "$F0" ] && echo "타이머 시험 통과"
+# 알람: 화면에서 맞추고 켬 → 화면이 꺼져 있어도 때가 되면 켜고 울림 → 버튼에 꺼짐 → 매일이면 다음 날로 → 스스로 끝남 → 너무 늦었으면 안 울림 → 앱이 죽어도 다시 떠서 울림
+F0=$FAIL; am() { echo "알람 시험 실패: $*"; cat /tmp/clock.alarm "$S/wm.log"; FAIL=1; }
+al() { [ "$(cut -d' ' -f1-4 /tmp/clock.alarm)" = "$1" ] || am "$2: $(cat /tmp/clock.alarm)"; }
+at() { [ "$(cut -d' ' -f5 /tmp/clock.alarm)" = "$(date -d "$1" +%s)" ] || am "$2: $(cat /tmp/clock.alarm)"; }
+relaunch() { echo "$1" > /tmp/clock.alarm; pkill -x -f clock; sleep 0.4; c "launch clock"; tap 160 459; }	# 맞춘 것을 파일로 넣고 앱을 새로 띄운다
+c "launch clock"; tap 160 459; c "shot $S/n1-off.ppm" 0.2; tap 237 240; tap 46 288; tap 274 288; tap 198 288; al "0 8 1 0" "시각 바꾸기"
+tap 160 336; tap 160 402; al "1 8 1 1" 켬; h=$(date +%H%M); at "$([ "${h#0}" -lt 801 ] && echo today || echo tomorrow) 08:01" "다음 차례"; c "shot $S/n2-on.ppm" 0.2; tap 80 459; c "shot $S/n3-tab.ppm" 0.2; tap 160 459
+grep -q '^clock: [0-9]*초 뒤에 깨우기' "$S/wm.log" || am "화면 관리자에 안 맡김"; [ "$(cat /tmp/wm.wake)" = clock ] || am "맡긴 앱을 안 적음"
+tap 160 402; al "0 8 1 1" 끔; grep -q '^clock: 깨우기 없음' "$S/wm.log" || am "안 거둠"; [ -s /tmp/wm.wake ] && am "거뒀는데 적혀 있음"; stay "4 4" "알람은 깊은 잠을 막지 않는다"
+r=$(date -d '+3 hours' '+%-H %-M'); relaunch "1 $r 1 $(($(date +%s) + 5))"; c "key home"; c "key power"; black || am "화면이 안 꺼짐"; st off14 "일찍 울림"; sleep 3; st on15 "안 울림"; black && am "화면이 안 켜짐"; c "shot $S/n4-ring.ppm" 0.2; stay "5 4" "울리는 동안"
+c "key next" 0.5; st off15 "버튼에 안 꺼짐"; al "1 $r 1" "매일이면 켜진 채"; [ "$(cut -d' ' -f5 /tmp/clock.alarm)" -gt "$(($(date +%s) + 9000))" ] || am "다음 차례로 안 넘어감"; stay "5 5" "끈 뒤"
+relaunch "1 $r 0 $(($(date +%s) + 4))"; c "key power"; sleep 3; st on16 "한 번짜리"; sleep 9; st off17 "스스로 안 끝남"; black || am "화면이 켜진 채"; al "0 $r 0" "한 번이면 꺼짐"; c "key power"; c "shot $S/n5-ended.ppm"; black && am "버튼에 안 켜짐"
+relaunch "1 $r 0 $(($(date +%s) - 700))"; sleep 1; st off17 "늦었는데 울림"; al "0 $r 0" "늦은 것"; c "shot $S/n6-late.ppm"
+relaunch "1 $r 0 $(($(date +%s) + 16))"; c "key home" 10.5; pkill -9 -x -f clock; sleep 5; st on18 "죽은 뒤 안 울림"; c "key next" 0.5; st off18 "다시 뜬 것이 안 꺼짐"
+[ $FAIL = "$F0" ] && echo "알람 시험 통과"
 # 화면을 막 켰으면 0.6초 쉬었다 낸다. 그사이 그만두면 안 낸다
-c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.3; st off14 "화면을 켜자마자 냄"; sleep 0.6; st on15 "늦춘 소리가 안 남"; sleep 1.8; st off15 "늦춘 소리 끝"
-c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.1; c "sound stop" 1.2; st off15 "그만뒀는데 냄"
+c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.3; st off18 "화면을 켜자마자 냄"; sleep 0.6; st on19 "늦춘 소리가 안 남"; sleep 1.8; st off19 "늦춘 소리 끝"
+c "key power" 0.3; c "key power" 0.05; c "sound bell" 0.1; c "sound stop" 1.2; st off19 "그만뒀는데 냄"
 # 전광판: 결과 폴더에 board.txt 가 있으면 카드를 하나씩 넘기며 뜬다(꾸민 값은 os/apps/board/board-demo.sh)
 if [ -f "$O/board.txt" ]; then
 	cp "$O/board.txt" /tmp/board.txt; c "launch board" 1.2
@@ -109,8 +125,9 @@ kill $B; rm -f /tmp/board.url /tmp/board.new /tmp/board-*; [ $FAIL = 0 ] && echo
 kill -0 $W && echo "화면 관리자 살아 있음"; ps -o rss=,args= --ppid $W
 c "sound bell" 0.6; c quit; wait $W; echo "wm 끝 코드 $?"; cat "$S/wm.log"
 # 열쇠가 있으면 화면 관리자가 뜰 때 와이파이도 저절로 켜진다(열쇠가 없을 때 꺼진 채 시작하는 것은 위의 '처음')
+echo "1 $r 1 $(($(date +%s) + 9000))" > /tmp/clock.alarm; echo clock > /tmp/wm.wake
 n=$(wc -l < /tmp/wifi-runs); WM_HEADLESS=1 /os/wm 2> "$S/wm2.log" & W=$!
-sleep 1.2; is start "다시 뜬 직후"; [ "$(wc -l < /tmp/wifi-runs)" = "$n" ] || bad "시작 화면 동안 띄움"; sleep 2.6; is on-52 "켤 때 저절로"; c quit; wait $W; echo "wm 다시 끝 코드 $?"
+sleep 1.2; is start "다시 뜬 직후"; [ "$(wc -l < /tmp/wifi-runs)" = "$n" ] || bad "시작 화면 동안 띄움"; sleep 2.6; is on-52 "켤 때 저절로"; c quit; wait $W; echo "wm 다시 끝 코드 $?"; grep -q "^clock: [89][0-9]*초 뒤에 깨우기" "$S/wm2.log" || am "다시 떴는데 알람을 잊음"; rm -f /tmp/clock.alarm /tmp/wm.wake
 [ "$(tail -1 /tmp/wifi-runs)" = 끔 ] || bad "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "와이파이 시험 통과"
-st off16 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
+st off20 "화면 관리자가 끝나도 남음"; [ $FAIL = 0 ] && echo "소리 시험 통과"
 sudo umount /os; rm -f "$O/os/apps/crash/app" "$O/os/apps/crash/name"; rmdir "$O/os/apps/crash"; rm -f "$O/os/apps/ring/app" "$O/os/apps/ring/name"; rmdir "$O/os/apps/ring"; exit $FAIL

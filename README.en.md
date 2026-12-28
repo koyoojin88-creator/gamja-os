@@ -29,7 +29,7 @@ As of 2026-12-26. This is an early hobby project and does not replace a daily ph
 | Modem (phone and data) | turned off at start. The bootloader leaves it on, and it drew 46 mA from the battery all the time (with the screen off, 157 mA → 112 mA, before the unused clocks and the display pipeline were turned off) |
 | Clocks of unused blocks (SPI, audio, serial, NAND) | turned off at start, saves 5–6 mA |
 | USB to a computer (serial shell, file push) | works |
-| Home screen, clock with a timer, device status, desk board, drawing pad, Wi-Fi app | works |
+| Home screen, clock with a timer and an alarm (the alarm is tested only in a virtual machine so far), device status, desk board, drawing pad, Wi-Fi app | works |
 | Touch | works, one finger only. Needs [touch firmware taken from your own phone](#touch-firmware) |
 | Battery | charge, voltage, current, temperature and charging state are read and shown in the device status app |
 | Setting the clock at start | works, from the values iOS left in the power chip. The boot and deploy scripts on the computer set it again |

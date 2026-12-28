@@ -363,6 +363,13 @@ void app_alert(int on)
 	post(&m);
 }
 
+void app_wake(long long at)
+{
+	struct msg m = { .type = MSG_WAKE, .y0 = at };
+
+	post(&m);
+}
+
 void app_sound(const char *name)
 {
 	struct msg m = { .type = MSG_SOUND };
@@ -426,6 +433,8 @@ int app_run(const App *a)
 					if (focus)
 						next = ui_ms();	/* 뒤에서 길게 쉬던 중일 수 있다 */
 				}
+				else if (e.type == EV_WAKE)
+					next = ui_ms();
 				else if (e.type == EV_KEY && a->key)
 					a->key(e.code);
 				else if (e.type == EV_TOUCH)

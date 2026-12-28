@@ -10,7 +10,7 @@
  * 그 밖의 근거: 리눅스 drivers/spi/spi-apple.c(SPI 레지스터),
  *       Trognon docs/research/2026-10-16-touch-n88-preconditions.md(핀과 전원).
  *
- * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), CPU 전압(0x14, 0x23), 통신 칩 켜기(0x52)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. 핀 인터럽트는 커널 드라이버(port/drivers/gpio-s5l8920.c)만 만진다.
+ * 전원 칩은 터치 전원·클럭(0x11, 0x50), 화면 불(0x26), CPU 전압(0x14, 0x23), 통신 칩 켜기(0x52), 깊은 잠에서 깨울 알람(0x40~0x4A)만 쓰고(USB 한도는 battery.c), 읽은 값이 알던 값이 아니면 쓰지 않는다. 핀 인터럽트는 커널 드라이버(port/drivers/gpio-s5l8920.c)만 만진다.
  * 펌웨어와 보정값은 이 폰의 iOS 에서 꺼낸 것이라(touch/fetch_ios.sh) 밖에 나눠 주지 않는다.
  */
 #include "touch.h"
@@ -144,6 +144,47 @@ uint32_t touch_clock(void)
 		if (!le32(0x4C, &a) && !le32(0x4C, &b) && !le32(0x64, &off) && !le32(0x64, &off2) && a == b && off == off2)
 			return a + off;
 	return 0;
+}
+
+/* 깊은 잠에서 깨울 알람. 0x40~0x45 가 달력 시계(초 분 시 일 월 년), 0x46~0x4A 가 알람(분 시 일 월 년)이고 0x40 과 0x4A 의 비트 6 을 세워야 돈다.
+ * 알람은 분까지만 맞춰 볼 수 있다. iOS 는 잠들 때마다 달력 시계를 알람의 초만큼 늦춰 써서 그 초에 정각이 되게 하고, 깨면 0x4A 를 0 으로 지운다.
+ * 값과 순서는 iOS 6.1.6 의 전원 칩 드라이버에서 읽었다. 리눅스 rtc-da9052.c 의 칩도 칸 순서가 같다. 달력 시계는 이때만 쓰이고, 1초에 하나씩 오르는 0x4C 와는 따로 간다 */
+int touch_alarm(uint32_t in)
+{
+	uint32_t a = 0, b = 1;
+	uint8_t v[11];
+	struct tm t;
+	time_t at;
+	int ok, tries = 4;
+
+	ok = touch_pmu(0x4A);
+	if (ok < 0 || (ok && !touch_pmu_wr(0x4A, 0)))
+		return -1;
+	if (!in)
+		return touch_pmu(0x4A) ? -1 : 0;
+	while (tries-- && (le32(0x4C, &a) || le32(0x4C, &b) || a != b)) ;
+	if (a != b || a > INT32_MAX - 60 || in > INT32_MAX - 60 - a)
+		return -1;
+	at = a + in;
+	gmtime_r(&at, &t);
+	v[6] = t.tm_min, v[7] = t.tm_hour, v[8] = t.tm_mday, v[9] = t.tm_mon + 1, v[10] = t.tm_year % 100 | 0x40;
+	at = (time_t)a - t.tm_sec;
+	gmtime_r(&at, &t);
+	v[0] = t.tm_sec | 0x40, v[1] = t.tm_min, v[2] = t.tm_hour, v[3] = t.tm_mday, v[4] = t.tm_mon + 1, v[5] = t.tm_year % 100;
+	i2c_take();
+	i2c_st();
+	ok = i2c_byte(0x74 << 1);
+	ok &= i2c_byte(0x40);
+	for (int i = 0; i < 11; i++)	/* iOS 처럼 한 번에 잇달아 쓴다 */
+		ok &= i2c_byte(v[i]);
+	i2c_sp();
+	spin(200);
+	i2c_give();
+	for (int i = 6; i < 11; i++)
+		ok &= touch_pmu(0x40 + i) == v[i];
+	if (!ok)
+		touch_pmu_wr(0x4A, 0);
+	return ok ? 0 : -1;
 }
 
 /* 화면 뒤의 불. iOS 는 전원 칩 0x26 에서 0xC3 을 지우고, 켤 때 비트 0 을 세운다. 밝기(0x25)는 iBSS 가 둔 그대로 쓴다 */

@@ -30,5 +30,6 @@ int  touch_rest(int on);			/* 1 이면 1200mV 에서 가장 낮은 단계로(USB
 void touch_hold(int on);			/* 1 이면 다른 프로그램이 전압과 전원 칩을 만지지 못하게 잡는다. 깊은 잠 앞뒤로 */
 int  touch_pmu(int r);				/* 전원 칩 레지스터 읽기, 실패 -1 */
 uint32_t touch_clock(void);			/* 전원 칩의 시계로 셈한 지금 시각(1970년부터의 초). 못 읽으면 0 */
+int  touch_alarm(uint32_t in);		/* 깊은 잠에 들었으면 in 초 뒤에 깨운다. 0 이면 지운다. 0 이면 됨 */
 int  touch_pmu_wr(int r, int v);		/* 쓰기. 1 이면 됨. 아무 자리나 쓰지 않는다: 부르는 곳은 touch.c 와 battery.c 뿐 */
 #endif

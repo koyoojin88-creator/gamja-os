@@ -20,13 +20,13 @@
 #define FD_EV   4	/* 화면 관리자 → 앱: struct ev */
 #define FD_MSG  5	/* 앱 → 화면 관리자: struct msg */
 
-enum { EV_FOCUS = 1, EV_KEY, EV_TOUCH };	/* EV_FOCUS: code 1 앞으로, 0 뒤로. EV_TOUCH: code 는 아래, x·y 는 그림판 자리 */
+enum { EV_FOCUS = 1, EV_KEY, EV_TOUCH, EV_WAKE };	/* EV_FOCUS: code 1 앞으로, 0 뒤로. EV_TOUCH: code 는 아래, x·y 는 그림판 자리. EV_WAKE: 폰이 깊은 잠에서 깼다. 자는 동안에는 앱의 시간(ui_ms)이 멈춰 있었다 */
 enum { KEY_PREV = 1, KEY_NEXT, KEY_HOME, KEY_POWER };
 enum { T_DOWN = 1, T_MOVE, T_UP };
 struct ev { uint32_t type, code; int32_t x, y; };
 
-enum { MSG_DAMAGE = 1, MSG_LAUNCH, MSG_WIFI, MSG_SOUND, MSG_STAY, MSG_ALERT };	/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라, WIFI: y0 이 1 이면 켜고 0 이면 꺼 달라, SOUND: name 소리를 내 달라. 비었으면 그만.
- * STAY: y0 이 1 이면 깊은 잠에 들지 말아 달라, ALERT: y0 이 1 이면 화면을 켜고 앞으로 보내 달라, 0 이면 다 알렸다 */
+enum { MSG_DAMAGE = 1, MSG_LAUNCH, MSG_WIFI, MSG_SOUND, MSG_STAY, MSG_ALERT, MSG_WAKE };	/* DAMAGE: y0~y1 줄이 바뀜, LAUNCH: name 앱을 띄워 달라, WIFI: y0 이 1 이면 켜고 0 이면 꺼 달라, SOUND: name 소리를 내 달라. 비었으면 그만.
+ * STAY: y0 이 1 이면 깊은 잠에 들지 말아 달라, ALERT: y0 이 1 이면 화면을 켜고 앞으로 보내 달라, 0 이면 다 알렸다, WAKE: y0 이 깨워 달라는 시각(1970년부터의 초), 0 이면 없다 */
 struct msg { uint32_t type; int32_t y0, y1; char name[20]; };
 
 typedef uint32_t Color;				/* 0xAARRGGBB */
@@ -73,5 +73,6 @@ void app_launch(const char *name);
 void app_wifi(int on);
 void app_sound(const char *name);	/* "bell" 은 딩동, "" 는 그만. 뒤에 있는 앱도 부를 수 있다. 이어폰으로만 나고 0.4초쯤 늦게 시작한다 */
 void app_stay(int on);			/* 1 이면 화면이 꺼져도 깊은 잠에 들지 않게 한다. 깊은 잠에서는 앱도 멈춘다. 전기를 많이 쓰니 끝나면 꼭 0 */
+void app_wake(long long at);		/* 이 시각(1970년부터의 초)에 깊은 잠이면 깨워 달라. 0 이면 거둔다. 그때 앱이 죽어 있지도 않게 한다. 깨면 tick 이 불린다 */
 void app_alert(int on);			/* 1 이면 화면을 켜고 이 앱을 앞으로 보낸다. 그동안 버튼을 누르면 KEY_POWER 가 온다. 0 이면 이 때문에 켠 화면을 도로 끈다 */
 #endif

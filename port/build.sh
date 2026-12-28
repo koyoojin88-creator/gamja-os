@@ -43,7 +43,7 @@ step "3. initramfs 목록"
 	echo "file /etc/os-release $P/rootfs/os-release 644 0 0"
 	# 우리 시스템(os/build.sh 가 먼저 지어 둔 것)
 	( cd "$O/os/arm" && find os -type d | sed 's|.*|dir /& 755 0 0|' && find os -type f | while read -r f; do
-		case "$f" in */app|os/wm|os/run|os/power|os/kexec|os/wifi/wifi|os/wifi/udhcpc.sh) m=755 ;; os/wifi/*) m=600 ;; *) m=644 ;; esac
+		if [ -x "$f" ]; then m=755; else case "$f" in os/wifi/*) m=600 ;; *) m=644 ;; esac; fi
 		echo "file /$f $O/os/arm/$f $m 0 0"
 	done )
 	while read -r a; do

@@ -5,6 +5,7 @@
  *   nand id                      칩 넷의 번호
  *   nand read 파일 칩 쪽 [개수]   잇달아 읽는다. 칩은 0~3(0·1 은 버스 0, 2·3 은 버스 1)
  *   nand sample 파일 개수         칩마다 고르게 떨어진 자리를 읽는다
+ *   nand list 파일 목록           목록에 적힌 자리를 차례로 읽는다. 목록은 한 줄에 "칩 쪽", 4096줄까지
  *
  * 칩에 보내는 명령은 OPS 의 넷뿐이다. 쓰기(80·10)와 지우기(60·D0)는 여기에 없고 넣지 않는다.
  * 파일은 권한 600 으로 만들고, 한 쪽이 struct rec(머리 32바이트 + 8192바이트)다. 암호는 풀지 않는다(맥의 look.py 가 푼다).
@@ -379,22 +380,45 @@ static int look_ids(void)
 	return good == CHIPS ? 0 : -1;
 }
 
+static int spot[4096][2];
+
+/* 줄 수를 돌려준다. 꼴이 다른 줄이 하나라도 있으면 0 */
+static int load(const char *name)
+{
+	FILE *f = fopen(name, "re");
+	char line[64], end;
+	int n = 0;
+
+	if (!f)
+		return perror(name), 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (n == 4096 || sscanf(line, "%d %d %c", &spot[n][0], &spot[n][1], &end) != 2) {
+			printf("목록 %d번째 줄이 이상하다\n", n + 1);
+			n = 0;
+			break;
+		}
+		n++;
+	}
+	fclose(f);
+	return n;
+}
+
 static void bye(int s) { (void)s; stop = 1; }
 
 int main(int c, char **a)
 {
 	static struct rec r;
 	static const char *const name[] = { "읽음", "빈 쪽", "고치지 못함" };
-	int rdp = c >= 5 && c <= 6 && !strcmp(a[1], "read"), smp = c == 4 && !strcmp(a[1], "sample"), bad, fd = -1, most = 0, n, i, tally[3] = { 0 };
+	int rdp = c >= 5 && c <= 6 && !strcmp(a[1], "read"), smp = c == 4 && !strcmp(a[1], "sample"), lst = c == 4 && !strcmp(a[1], "list"), bad, fd = -1, most = 0, n, i, tally[3] = { 0 };
 	long long t0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (!rdp && !smp && (c != 2 || strcmp(a[1], "id")))
-		return puts("쓰는 법: nand id | nand read 파일 칩 쪽 [개수] | nand sample 파일 개수"), 2;
-	n = smp ? atoi(a[3]) : c == 6 ? atoi(a[5]) : 1;
+	if (!rdp && !smp && !lst && (c != 2 || strcmp(a[1], "id")))
+		return puts("쓰는 법: nand id | nand read 파일 칩 쪽 [개수] | nand sample 파일 개수 | nand list 파일 목록"), 2;
+	n = lst ? load(a[3]) : smp ? atoi(a[3]) : c == 6 ? atoi(a[5]) : 1;
 	if (n < 1 || n > 4096)
 		return puts("개수는 1 부터 4096 까지다"), 2;
-	if ((rdp || smp) && (fd = open(a[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
+	if ((rdp || smp || lst) && (fd = open(a[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
 		return perror(a[2]), 1;
 	for (i = 1; i < 16; i++)
 		if (i != SIGKILL && i != SIGILL && i != SIGFPE)
@@ -404,7 +428,8 @@ int main(int c, char **a)
 	for (i = 0; !bad && fd >= 0 && i < n && !stop; i++) {
 		/* 고른 자리: 칩을 돌아가며, 블록은 끝까지 고르게, 블록 안의 쪽은 흩어서 */
 		uint32_t blk = (uint64_t)(i / CHIPS) * BLOCKS / ((n + CHIPS - 1) / CHIPS), page = blk * PAGES + i * 37 % PAGES;
-		int s = read_page(smp ? i % CHIPS : atoi(a[3]), smp ? page : strtoul(a[4], NULL, 0) + i, &r);
+		int s = lst ? read_page(spot[i][0], spot[i][1], &r) :
+			read_page(smp ? i % CHIPS : atoi(a[3]), smp ? page : strtoul(a[4], NULL, 0) + i, &r);
 
 		if (s == STUCK || write(fd, &r, sizeof(r)) != sizeof(r)) {
 			bad = -1;

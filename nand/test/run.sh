@@ -15,22 +15,27 @@ run 0 ./nand read r 3 530900 5; grep -q '고친 비트는 많아야 5' log || fa
 run 0 ./nand read e 0 111; grep -q '빈 쪽 1' log || fail "빈 쪽"
 run 1 ./nand read r 0 0; grep -q 'File exists' log || fail "있는 파일을 덮음"
 run 1 ./nand read x 0 530944; run 1 ./nand read x2 4 0; run 1 ./nand read x3 -1 0
+printf '3 530900\n0 7\n2 299008\n3 530900\n' > l; run 0 ./nand list ls l
+printf '0 7\n1 5 9\n' > l2; run 2 ./nand list x4 l2; : > l3; run 2 ./nand list x5 l3; run 2 ./nand list x6 none
+printf '0 7\n4 0\n' > l4; run 1 ./nand list x7 l4; printf '0 7\n0 -1\n' > l5; run 1 ./nand list x8 l5; printf '1 530944\n' > l6; run 1 ./nand list x9 l6
+awk 'BEGIN { for (i = 0; i < 4097; i++) print 0, i }' > l7; run 2 ./nand list x10 l7
 run 2 ./nand; run 2 ./nand read; run 2 ./nand erase; run 2 ./nand read y 0 0 0
 python3 -I - <<'P' || fail "내용이 다름"
 import struct
 def want(c, p, i): return (c * 53 + p * 7 + (p >> 8) * 11 + (p >> 16) * 13 + i * 31 + (i >> 8)) & 255
-for f, n in (("s", 40), ("r", 5)):
+for f, n in (("s", 40), ("r", 5), ("ls", 4)):
     b = open(f, "rb").read(); assert len(b) == n * 8224, len(b)
-    seen = set()
+    seen = []
     for k in range(n):
         m, c, p, st, fx, _, meta, ecc = struct.unpack_from("<4s3I2B10sI", b, k * 8224)
         assert m == b"NPG1" and st == (p % 128 == 111), (k, st)
         assert st or fx == 5
         assert bytes(want(c, p, i) for i in range(8192)) == b[k * 8224 + 32:(k + 1) * 8224], k
         assert bytes(want(c, p, 9000 + i) for i in range(10)) == meta, k
-        seen.add((c, p))
-    assert len(seen) == n
-    if f == "r": assert seen == {(3, 530900 + i) for i in range(5)}
+        seen.append((c, p))
+    if f == "ls": assert seen == [(3, 530900), (0, 7), (2, 299008), (3, 530900)]; continue
+    assert len(set(seen)) == n
+    if f == "r": assert seen == [(3, 530900 + i) for i in range(5)]
     else: assert {c for c, _ in seen} == {0, 1, 2, 3} and max(p for _, p in seen) > 470000
 P
 # 고장마다 되돌리고 끝나야 한다(되돌리지 않으면 흉내 제어기가 끝 코드 9 로 죽는다)

@@ -378,7 +378,7 @@ def check(v, path, budget, seed):
     return not same[False]
 
 
-def selftest():
+def selftest(keep=None):  # keep: 로더 시험(boot/test/run.sh)이 쓸 칩과 파일을 남길 폴더
     import tempfile
 
     def lock(key, n, d):
@@ -433,7 +433,9 @@ def selftest():
             run("sync")
             want["big"] = bytes((os.statvfs(mnt).f_bfree - 300) * 4096)  # 이어진 빈 자리를 다 쓰면 다음 파일은 틈새에 놓인다
             want["frag"] = text(800000)
-            for n in ("big", "frag"):
+            if keep:
+                want["boot"] = open(os.path.join(keep, "boot"), "rb").read()
+            for n in ("big", "frag", *(["boot"] if keep else [])):
                 with open(os.path.join(mnt, n), "wb") as f:
                     f.write(want[n])
                 run("sync")
@@ -557,6 +559,10 @@ def selftest():
         for i, n in enumerate(plain):
             assert open(os.path.join(got, str(i)), "rb").read() == want[n], n
         print("find.c 로 읽은 파일", len(plain), said.strip())
+        if keep:
+            for n, b in (("chip", open(dump, "rb").read()), ("frag", want["frag"])):
+                open(os.path.join(keep, n), "wb").write(b)
+            return
         for n, why in (("z", "눌러 담은"), ("link", "보통 파일이"), ("usr", "보통 파일이"), ("", "보통 파일이"), ("usr/none", "없다"), ("f1/x", "없다"), ("USR/two", "없다"), ("/usr//two", None), ("\xff", "없다")):
             code, said = find(n)
             assert code == (why is not None) and (why or "") in said, (n, said)
@@ -605,8 +611,8 @@ def selftest():
 
 
 def main(a):
-    if a == ["--selftest"]:
-        return selftest()
+    if a[:1] == ["--selftest"] and len(a) < 3:
+        return selftest(*a[1:])
     if not (a == ["info"] or a[:1] == ["ls"] and len(a) < 3 or a[:1] in (["get"], ["check"]) and len(a) == 3):
         die(__doc__)
     os.umask(0o077)

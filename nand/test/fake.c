@@ -2,7 +2,7 @@
 /* 흉내 저장 칩 제어기. nand.c 가 이 파일을 끼워 넣는다(-DFAKE). FAKE_BAD 로 고장을 고르고, 규칙을 어기면 끝 코드 9 로 죽는다.
  * 규칙: 클럭이 꺼진 회로를 건드리지 않는다 · 칩을 고르지 않고 명령하지 않는다 · 단계를 건너뛰지 않는다 · 되돌리고 끝낸다 */
 static uint32_t R[2][0x900 / 4], G[64], D[2][2][8];
-static uint8_t mem[BUFLEN];
+static uint8_t mem[BUFLEN] __attribute__((aligned(8)));
 static volatile uint8_t *buf = mem;
 static struct { int sel, step, sector, idat; uint32_t addr; long long ready, dmaend, reset; } S[2];
 static long long now;

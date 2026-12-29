@@ -60,7 +60,7 @@ loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to t
 patched iBSS                       booted in RAM by Trognon and ipwndfu
 ```
 
-Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md), and the sound program is described in [docs/sound.md](docs/sound.md) (all Korean). Code comments are in Korean too.
+Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md), the sound program is described in [docs/sound.md](docs/sound.md), and the plan for booting from the NAND chip is in [docs/nand-boot.md](docs/nand-boot.md) (all Korean). Code comments are in Korean too.
 
 ## Build
 

@@ -6,9 +6,10 @@
  *   nand read 파일 칩 쪽 [개수]   잇달아 읽는다. 칩은 0~3(0·1 은 버스 0, 2·3 은 버스 1)
  *   nand sample 파일 개수         칩마다 고르게 떨어진 자리를 읽는다
  *   nand list 파일 목록           목록에 적힌 자리를 차례로 읽는다. 목록은 한 줄에 "칩 쪽", 4096줄까지
+ *   nand get 파일 경로            iOS 시스템 영역의 파일 하나를 이름으로 찾아 꺼낸다(find.c). 이것만 암호를 풀어 그대로 적는다
  *
  * 칩에 보내는 명령은 OPS 의 넷뿐이다. 쓰기(80·10)와 지우기(60·D0)는 여기에 없고 넣지 않는다.
- * 파일은 권한 600 으로 만들고, 한 쪽이 struct rec(머리 32바이트 + 8192바이트)다. 암호는 풀지 않는다(맥의 look.py 가 푼다).
+ * 파일은 권한 600 으로 만들고, get 말고는 한 쪽이 struct rec(머리 32바이트 + 8192바이트)다. 암호는 풀지 않는다(맥의 look.py 가 푼다).
  * 순서와 값의 근거는 docs/hardware.md '저장 칩(NAND)' 절에 있다.
  * 감자 OS 는 켤 때 이 회로의 클럭(0x26, 0x27)을 끈다. 읽는 동안만 켜고 처음 값으로 되돌린다. DMA 클럭(0x25)은 켜져 있는지 읽어 보기만 한다.
  */
@@ -23,6 +24,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "find.h"
 
 enum { PAGE = 8192, META = 10, SECTORS = 16, PAGES = 128, BLOCKS = 4148, CHIPS = 4 };
 /* 저장 칩 제어기의 칸(버스마다 하나) */
@@ -403,29 +405,73 @@ static int load(const char *name)
 	return n;
 }
 
+static int seen, stuck;
+
+static int raw(int chip, uint32_t page, uint8_t *data, uint8_t *meta)
+{
+	static struct rec r;
+	int s = stop || stuck ? STUCK : read_page(chip, page, &r);
+
+	seen++;
+	stuck |= s == STUCK;		/* 회로가 답하지 않으면 더 읽지 않는다 */
+	memcpy(data, r.data, PAGE);
+	memcpy(meta, r.meta, META);
+	return s == OK ? NF_OK : s == BLANK ? NF_BLANK : NF_BAD;
+}
+
+static int get(int fd, const char *path)
+{
+	static uint8_t b[64 * 1024];
+	struct nf_file f;
+	long long t0 = us(), t1;
+	int first;
+
+	if (nf_start(raw))
+		return printf("열지 못함: %s\n", nf_why), -1;
+	first = seen;
+	t1 = us();
+	if (nf_open(path, &f))
+		return printf("찾지 못함: %s\n", nf_why), -1;
+	printf("여는 데 %d쪽 %lldms, 찾는 데 %d쪽 %lldms\n", first, (t1 - t0) / 1000, seen - first, (us() - t1) / 1000);
+	first = seen;
+	t1 = us();
+	for (uint64_t at = 0; at < f.size; at += sizeof(b)) {
+		uint32_t n = f.size - at < sizeof(b) ? f.size - at : sizeof(b);
+
+		if (nf_read(&f, at, b, n))
+			return printf("읽지 못함: %s\n", nf_why), -1;
+		if (write(fd, b, n) != (ssize_t)n)
+			return perror("쓰기"), -1;
+	}
+	printf("%llu바이트, %d쪽 %lldms\n", (unsigned long long)f.size, seen - first, (us() - t1) / 1000);
+	return 0;
+}
+
 static void bye(int s) { (void)s; stop = 1; }
 
 int main(int c, char **a)
 {
 	static struct rec r;
 	static const char *const name[] = { "읽음", "빈 쪽", "고치지 못함" };
-	int rdp = c >= 5 && c <= 6 && !strcmp(a[1], "read"), smp = c == 4 && !strcmp(a[1], "sample"), lst = c == 4 && !strcmp(a[1], "list"), bad, fd = -1, most = 0, n, i, tally[3] = { 0 };
+	int rdp = c >= 5 && c <= 6 && !strcmp(a[1], "read"), smp = c == 4 && !strcmp(a[1], "sample"), lst = c == 4 && !strcmp(a[1], "list"), one = c == 4 && !strcmp(a[1], "get"), bad, fd = -1, most = 0, n, i, tally[3] = { 0 };
 	long long t0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (!rdp && !smp && !lst && (c != 2 || strcmp(a[1], "id")))
-		return puts("쓰는 법: nand id | nand read 파일 칩 쪽 [개수] | nand sample 파일 개수 | nand list 파일 목록"), 2;
-	n = lst ? load(a[3]) : smp ? atoi(a[3]) : c == 6 ? atoi(a[5]) : 1;
+	if (!rdp && !smp && !lst && !one && (c != 2 || strcmp(a[1], "id")))
+		return puts("쓰는 법: nand id | nand read 파일 칩 쪽 [개수] | nand sample 파일 개수 | nand list 파일 목록 | nand get 파일 경로"), 2;
+	n = one ? 1 : lst ? load(a[3]) : smp ? atoi(a[3]) : c == 6 ? atoi(a[5]) : 1;
 	if (n < 1 || n > 4096)
 		return puts("개수는 1 부터 4096 까지다"), 2;
-	if ((rdp || smp || lst) && (fd = open(a[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
+	if ((rdp || smp || lst || one) && (fd = open(a[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
 		return perror(a[2]), 1;
 	for (i = 1; i < 16; i++)
 		if (i != SIGKILL && i != SIGILL && i != SIGFPE)
 			signal(i, i == SIGSEGV || i == SIGBUS || i == SIGABRT ? SIG_DFL : bye);	/* 한 쪽을 마치고 그만둔다 */
 	t0 = us();
 	bad = setup() || look_ids();
-	for (i = 0; !bad && fd >= 0 && i < n && !stop; i++) {
+	if (!bad && one)
+		bad = get(fd, a[3]);
+	for (i = 0; !bad && !one && fd >= 0 && i < n && !stop; i++) {
 		/* 고른 자리: 칩을 돌아가며, 블록은 끝까지 고르게, 블록 안의 쪽은 흩어서 */
 		uint32_t blk = (uint64_t)(i / CHIPS) * BLOCKS / ((n + CHIPS - 1) / CHIPS), page = blk * PAGES + i * 37 % PAGES;
 		int s = lst ? read_page(spot[i][0], spot[i][1], &r) :
@@ -439,7 +485,7 @@ int main(int c, char **a)
 		most = r.fixed > most && s == OK ? r.fixed : most;
 	}
 	put_back();
-	if (fd >= 0) {
+	if (fd >= 0 && !one) {
 		for (int s = 0; s < 3; s++)
 			printf("%s %d, ", name[s], tally[s]);
 		printf("한 구역에서 고친 비트는 많아야 %d. %lldms\n", most, (us() - t0) / 1000);

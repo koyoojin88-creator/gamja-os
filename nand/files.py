@@ -537,9 +537,35 @@ def selftest():
             assert v.read(files[unicodedata.normalize("NFD", n)]) == b, n
         assert check(v, tar, 100000, 1)
 
+        # 폰에서 도는 find.c 도 같은 칩을 읽게 한다
+        prog, dump, got = (os.path.join(d, x) for x in ("find", "dump", "got"))
+        os.mkdir(got)
+        run("cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-o", prog,
+            os.path.join(HERE, "find.c"), os.path.join(HERE, "test", "find_test.c"))
+
+        def find(*names):
+            with open(dump, "wb") as f:
+                for (c, p), (state, meta, body) in chips.items():
+                    f.write(struct.pack("<4s3I2B10sI", b"NPG1", c, p, state, 0, 0, meta, 0) + body)
+            r = subprocess.run([prog, dump, *(x for i, n in enumerate(names) for x in (n, os.path.join(got, str(i))))], capture_output=True, text=True)
+            assert r.returncode in (0, 1), r.stdout + r.stderr
+            return r.returncode, r.stdout
+
+        plain = [n for n in want if n not in ("z", "raw", "small", "tiny")]
+        code, said = find(*(unicodedata.normalize("NFD", n) for n in plain))
+        assert code == 0, said
+        for i, n in enumerate(plain):
+            assert open(os.path.join(got, str(i)), "rb").read() == want[n], n
+        print("find.c 로 읽은 파일", len(plain), said.strip())
+        for n, why in (("z", "눌러 담은"), ("link", "보통 파일이"), ("usr", "보통 파일이"), ("", "보통 파일이"), ("usr/none", "없다"), ("f1/x", "없다"), ("USR/two", "없다"), ("/usr//two", None), ("\xff", "없다")):
+            code, said = find(n)
+            assert code == (why is not None) and (why or "") in said, (n, said)
+
         def fails(why, change):
             saved = dict(chips)
             change()
+            code, said = find(*plain)
+            assert code == 1 and why in said, (why, said)
             try:
                 x = Volume(Disk(Chip(Fake())))
                 for f in x.scan()[0].values():
@@ -557,6 +583,18 @@ def selftest():
         some = where[max(where)]
         fails("읽지 못했다", lambda: put(some, (1, 7, 0, DATA), bytes(PAGE), DATA_KEY, 1))
         fails("색인", lambda: put(index[0], (3, 9, 0, INDEX), bytes(PAGE), META_KEY))
+        # 상한 자료에도 죽지 않는지: 아무 쪽이나 엉뚱한 글로 바꾼다. 검사기(ASAN)가 넘치는 읽기를 잡는다
+        saved = dict(chips)
+        tree = sorted(where)[:40]
+        for _ in range(60):
+            n = rnd.choice(tree)
+            b = bytearray(logical[n])
+            for _ in range(rnd.choice((1, 4, 40))):
+                b[rnd.randrange(PAGE)] = rnd.choice((0, 1, 127, 128, 255, rnd.randrange(256)))
+            put(where[n], (n, 7, 0, DATA), bytes(b), DATA_KEY, n)
+            find("usr/two", "frag", "f699")
+            chips.clear()
+            chips.update(saved)
         try:
             Volume(Disk(Chip(Fake())), 1)
         except SystemExit as e:

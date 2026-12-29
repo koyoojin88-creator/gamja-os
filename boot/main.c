@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * 저장 칩 로더. 리눅스 없이 저장 칩의 iOS 시스템 영역에서 파일 하나를 읽는다. 칩에는 쓰지 않는다.
+ * 저장 칩 로더. 리눅스 없이 저장 칩의 iOS 시스템 영역에서 파일을 읽는다. 칩에는 쓰지 않는다.
  *
- * 하는 일은 묶을 때(pack.py) 정한다.
- *   - 부팅 묶음을 함께 보냈으면: 파일을 읽어 보고 크기와 CRC 를 적은 뒤, 읽기가 되든 안 되든 함께 온 묶음을 켠다(시험용).
- *   - 파일 경로만 주었으면: 그 파일이 부팅 묶음이라고 보고 켠다. 꼴이 다르면 켜지 않고 멈춘다.
+ * 하는 일은 묶을 때(pack.py) 정한다. 파일은 여럿(대개 같은 것 두 벌)을 줄 수 있다.
+ *   - 부팅 묶음을 함께 보냈으면: 파일을 모두 읽어 보고 크기·CRC·꼬리표를 적은 뒤, 읽기가 되든 안 되든 함께 온 묶음을 켠다(시험용).
+ *   - 파일 경로만 주었으면: 차례로 읽어 꼬리표의 검사값이 맞는 첫째 것을 켠다. 하나도 없으면 켜지 않고 멈춘다.
  * 한 일은 화면에 영어로 짧게, REPORT 에 한국어로 자세히 남는다. 켜진 뒤 boot/report.sh 로 읽는다.
  */
 #include <stdarg.h>
@@ -43,6 +43,7 @@ void *memmove(void *to, const void *from, size_t n)
 	return to;
 }
 void *memcpy(void *to, const void *from, size_t n) { return memmove(to, from, n); }
+size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 int memcmp(const void *a, const void *b, size_t n)
 {
 	const uint8_t *p = a, *q = b;
@@ -252,36 +253,65 @@ static uint32_t crc(const uint8_t *p, uint32_t n)
 	return ~c;
 }
 
-static uint32_t fetch(void)	/* FILEAT 에 읽고 크기를 돌려준다. 안 되면 0 */
+static int bundle(const uint8_t *b, uint32_t n);
+
+/* pack.py seal 이 붙인 꼬리표 16바이트: "NBE1", 묶음의 크기, CRC-32, CRC-32 를 뒤집은 것 */
+static int sealed(const uint8_t *b, uint32_t n)
+{
+	const uint32_t *t = (const uint32_t *)(b + n - 16);
+
+	if (n < 16 || n % 4 || memcmp(t, "NBE1", 4) || t[1] != n - 16 || t[2] != ~t[3])
+		return puts("  꼬리표가 없다"), 0;
+	if (crc(b, n - 16) != t[2])
+		return puts("  검사값이 다르다"), 0;
+	return bundle(b, n - 16) ? puts("  온전한 묶음이다"), 1 : (puts("  부팅 묶음의 꼴이 아니다"), 0);
+}
+
+static uint32_t load(const char *path)	/* FILEAT 에 읽고 크기를 돌려준다. 안 되면 0 */
 {
 	struct nf_file f;
-	uint32_t t0 = us(), t1, t2, size = 0;
+	uint32_t t0 = us(), t1;
+
+	printf("%s\n", path);
+	if (nf_open(path, &f))
+		return printf("  찾지 못함: %s\n", nf_why), 0;
+	if (!f.size || f.size > FILEMAX)
+		return puts("  파일이 비었거나 너무 크다"), 0;
+	t1 = us();
+	hex("READ", f.size);
+	if (nf_read(&f, 0, (void *)FILEAT, f.size))
+		return printf("  읽지 못함: %s\n", nf_why), 0;
+	printf("  찾는 데 %ums, 읽는 데 %ums, %u바이트, crc32 %08x\n", (t1 - t0) / 1000, ((uint32_t)us() - t1) / 1000, (uint32_t)f.size,
+	       crc((const uint8_t *)FILEAT, f.size));
+	return f.size;
+}
+
+static uint32_t fetch(int all)	/* 온전한 묶음을 찾으면 그 크기. all 이면 찾은 뒤에도 나머지를 읽어 본다 */
+{
+	uint32_t t0 = us(), n, good = 0;
 
 	show("OPEN");
 	if (setup() || look_ids())
 		puts("저장 칩이 답하지 않는다");
 	else if (nf_start(raw))
 		printf("열지 못함: %s\n", nf_why);
-	else if (t1 = us(), nf_open(config.path, &f))
-		printf("찾지 못함: %s\n", nf_why);
-	else if (!f.size || f.size > FILEMAX)
-		puts("파일이 비었거나 너무 크다");
 	else {
-		t2 = us();
-		printf("여는 데 %ums, 찾는 데 %ums\n", (t1 - t0) / 1000, (t2 - t1) / 1000);
-		hex("READ", f.size);
-		if (nf_read(&f, 0, (void *)FILEAT, f.size))
-			printf("읽지 못함: %s\n", nf_why);
-		else {
-			size = f.size;
-			printf("읽는 데 %ums, %u바이트\n", ((uint32_t)us() - t2) / 1000, size);
+		printf("여는 데 %ums\n", ((uint32_t)us() - t0) / 1000);
+		for (const char *p = config.path; *p && (all || !good); p += strlen(p) + 1) {
+			int ok;
+
+			n = load(p);
+			ok = n && sealed((const uint8_t *)FILEAT, n);
+			show(ok ? "GOOD COPY" : n ? "READ BUT NOT SEALED" : "READ FAILED");
+			if (ok)
+				good = n - 16;
 		}
 	}
 	put_back();
 #ifdef FAKE
 	after();
 #endif
-	return size;
+	return good;
 }
 
 static int bundle(const uint8_t *b, uint32_t n)	/* port/loader/pack.py 가 만든 꼴인가 */
@@ -293,20 +323,18 @@ static int bundle(const uint8_t *b, uint32_t n)	/* port/loader/pack.py 가 만�
 
 void main(uint32_t came)
 {
-	uint32_t size, from = came + config.at, n = config.size;
+	uint32_t good, from = came + config.at, n = config.size;
 
 	memset((void *)REPORT, 0, 64);
 	for (volatile uint32_t *p = (volatile uint32_t *)SCREEN; p < (volatile uint32_t *)SCREEN + 320 * 480; p++)
 		*p = 0;
 	show("GAMJA LOADER");
-	printf("받은 자리 %x, 함께 온 묶음 %u바이트, 파일 %s\n", came, n, config.path);
-	size = config.path[0] ? fetch() : 0;
-	if (size)
-		printf("crc32 %08x\n", crc((const uint8_t *)FILEAT, size));
-	show(size ? "READ OK" : "READ FAILED");
+	printf("받은 자리 %x, 함께 온 묶음 %u바이트\n", came, n);
+	config.path[sizeof(config.path) - 1] = config.path[sizeof(config.path) - 2] = 0;
+	good = fetch(n != 0);
 	if (!n) {
 		from = FILEAT;
-		n = size;
+		n = good;
 	}
 	if (!bundle((const uint8_t *)from, n)) {
 		puts("켤 묶음이 아니다");

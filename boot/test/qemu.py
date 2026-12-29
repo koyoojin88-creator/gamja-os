@@ -80,14 +80,24 @@ def check(name):
     elif name == "wrong":               # 가상 주소와 물리 주소가 다르면 빨간 띠를 긋고 멈춤
         r = run(name, "paper-frag", 0x5E000000, (("wrong", 0x5E000000), ("paper-frag", 0x5D000000)))
         assert r[1][0] == 0 and not r[0] and r[3][:1280 * 8] == struct.pack("<I", 0xFF2020) * 2560, r[:2]
-    elif name == "alone":               # 칩에 든 묶음을 켬. 함께 온 묶음 없음
-        r = run(name, "paper-alone")
-        assert f"crc32 {zlib.crc32(boot):08x}" in r[0], r[0]
+    elif name == "second":              # 없는 파일과 망가진 첫째를 지나 온전한 둘째를 켬. 함께 온 묶음 없음
+        r = run(name, "paper-second")
+        t = r[0]
+        assert -1 < t.find("찾지 못함") < t.find("검사값이 다르다") < t.find("온전한 묶음이다"), t
         booted(r, boot)
-    elif name == "junk":                # 읽은 파일이 묶음이 아니면 켜지 않음
+    elif name == "first":               # 첫째가 온전하면 둘째는 읽지 않음
+        r = run(name, "paper-first")
+        assert "온전한 묶음이다" in r[0] and "boot-bad" not in r[0], r[0]
+        booted(r, boot)
+    elif name == "both":                # 시험용: 온전하든 아니든 둘 다 읽어 보고 함께 온 묶음을 켬
+        r = run(name, "paper-both")
+        assert "검사값이 다르다" in r[0] and "온전한 묶음이다" in r[0], r[0]
+        booted(r, boot)
+    elif name == "junk":                # 온전한 것이 하나도 없으면 켜지 않음
         r = run(name, "paper-junk")
         good_read(r)
-        assert "켤 묶음이 아니다" in r[0] and r[1][0] == 0, r[:2]
+        assert (r[0].count("꼬리표가 없다"), r[0].count("검사값이 다르다"), r[0].count("묶음의 꼴이 아니다")) == (3, 1, 1), r[0]
+        assert "켤 묶음이 아니다" in r[0] and "온전한" not in r[0] and r[1][0] == 0, r[:2]
     elif name == "none":                # 파일이 없어도 함께 온 묶음은 켬
         r = run(name, "paper-none")
         assert "찾지 못함: " in r[0] and "crc32" not in r[0], r[0]
@@ -101,14 +111,14 @@ def check(name):
     return r[0]
 
 
-names = ["paper", "mmu", "wrong", "alone", "junk", "none", "fake", "nodma", "dead", "nodata", "dmabusy"]
+names = ["paper", "mmu", "wrong", "second", "first", "both", "junk", "none", "fake", "nodma", "dead", "nodata", "dmabusy"]
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     for n, f in [(n, pool.submit(check, n)) for n in names]:
         try:
             text = f.result()
             print("됨  ", n)
-            if n in ("paper", "fake"):
+            if n in ("second", "fake"):
                 print(re.sub("^", "      ", text.strip(), flags=re.M))
         except Exception as e:
             bad += 1

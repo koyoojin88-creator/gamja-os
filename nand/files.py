@@ -430,15 +430,23 @@ def selftest(keep=None):  # keep: 로더 시험(boot/test/run.sh)이 쓸 칩과 
                 assert kind == 4 or open(os.path.join(mnt, n), "rb").read() == want[n], "맥이 다르게 읽는다"
             os.link(os.path.join(mnt, "usr/lib/one"), os.path.join(mnt, "usr/two"))
             want["usr/two"] = want["usr/lib/one"]
-            run("sync")
-            want["big"] = bytes((os.statvfs(mnt).f_bfree - 300) * 4096)  # 이어진 빈 자리를 다 쓰면 다음 파일은 틈새에 놓인다
-            want["frag"] = text(800000)
-            if keep:
-                want["boot"] = open(os.path.join(keep, "boot"), "rb").read()
-            for n in ("big", "frag", *(["boot"] if keep else [])):
+
+            def put(n):
                 with open(os.path.join(mnt, n), "wb") as f:
                     f.write(want[n])
                 run("sync")
+
+            extra = sorted(n for n in os.listdir(keep) if n.startswith("boot-")) if keep else []  # 로더 시험(boot/test)이 넣어 둔 묶음들
+            want.update((n, open(os.path.join(keep, n), "rb").read()) for n in extra)
+            late = [n for n in extra if n == "boot-good"]
+            for n in extra:
+                if n not in late:
+                    put(n)
+            run("sync")
+            want["big"] = bytes((os.statvfs(mnt).f_bfree - 300) * 4096)  # 이어진 빈 자리를 다 쓰면 다음 파일은 틈새에 놓인다
+            want["frag"] = text(800000)
+            for n in ("big", "frag", *late):
+                put(n)
             os.symlink("z", os.path.join(mnt, "link"))
             with tarfile.open(tar, "w") as t:
                 for n, b in want.items():

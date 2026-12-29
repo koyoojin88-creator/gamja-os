@@ -14,8 +14,24 @@ python3 -I ../port/loader/pack.py \$W/shim \$W/dtb \$W/zimage '$T/boot' >/dev/nu
 DEF=-DPAPER ./build.sh \$W/paper >/dev/null 2>&1; cp \$W/paper/loader.bin '$T/paper.bin'
 for b in fake nodma dead nodata dmabusy; do ( D=-DFAKE; [ \$b = fake ] || D=\"-DFAKE -DBAD=\\\"\$b\\\"\"; DEF=\"\$D\" ./build.sh \$W/\$b >/dev/null 2>\$W/\$b.log || { cat \$W/\$b.log; exit 1; }; cp \$W/\$b/loader.bin '$T/'\$b.bin ) & done; wait
 rm -r \$W"
+# 칩에 넣을 묶음: 온전한 것, 꼬리표 없는 것, 가운데 한 바이트가 다른 것, 뒤가 잘린 것, 꼬리표는 맞지만 묶음이 아닌 것
+python3 -I - "$L/boot" "$T" <<'E'
+import sys
+sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import pack
+at = lambda n: sys.argv[2] + "/boot" + n
+raw = pack.read(at(""))
+good = pack.seal(raw)
+bad = bytearray(good); bad[len(raw) // 2] ^= 1
+for n, b in (("-raw", raw), ("-bad", bad), ("-short", good[:-8192]), ("-odd", pack.seal(raw[4:]))):
+    open(at(n), "wb").write(b)
+E
+python3 -I "$L/boot/pack.py" seal "$T/boot" "$T/boot-good" > /dev/null; python3 -I "$L/boot/pack.py" check "$T/boot-good"
+if python3 -I "$L/boot/pack.py" check "$T/boot-bad" 2> /dev/null; then echo "망가진 묶음을 맞다고 했다"; exit 1; fi
 python3 -I "$L/nand/files.py" --selftest "$T"
-p() { python3 -I "$L/boot/pack.py" "$T/$1.bin" "$T/$2" "$3" ${4:+"$4"} > /dev/null; }
-p paper paper-frag frag "$T/boot"; p paper paper-alone boot; p paper paper-junk frag; p paper paper-none usr/none "$T/boot"
-for b in fake nodma dead nodata dmabusy; do p $b fake-$b some/file "$T/boot"; done
+with() { python3 -I "$L/boot/pack.py" test "$T/$1.bin" "$T/$2" "$T/boot" "${@:3}" > /dev/null; }     # 함께 보낸 묶음을 켜는 것
+alone() { python3 -I "$L/boot/pack.py" boot "$T/paper.bin" "$T/paper-$1" "${@:2}" > /dev/null; }        # 칩의 묶음을 켜는 것
+with paper paper-frag frag; with paper paper-none usr/none; with paper paper-both boot-bad boot-good
+alone second usr/none boot-bad boot-good; alone first boot-good boot-bad; alone junk frag boot-raw boot-short boot-bad boot-odd
+for b in fake nodma dead nodata dmabusy; do with $b fake-$b some/file; done
 vm "python3 -I '$L/boot/test/qemu.py' '$T'"

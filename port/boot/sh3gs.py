@@ -4,6 +4,7 @@
 
   python3 -I sh3gs.py --port                 포트 이름만
   python3 -I sh3gs.py --push 맥파일 폰경로 [실행권한이면 x]   파일을 보내고 md5 를 맞춰 본다
+  python3 -I sh3gs.py --pull 폰경로 맥파일    파일을 받고 md5 를 맞춰 본다. 맥 파일은 권한 600 이고, 이미 있으면 덮지 않는다
   python3 -I sh3gs.py --wait 100 'uname -a'  포트가 뜰 때까지 기다렸다가 실행. 명령이 끝난 코드로 끝난다.
 
 포트는 USB 제품 이름(iPhone3GS-Linux)으로만 고른다. 같은 맥에 꽂힌 ESP32 보드의 포트는 열기만 해도 보드가 재시작될 수 있다.
@@ -77,6 +78,37 @@ def push(port, src, dst, mode):
     return run(port, "chmod %s '%s.part' && mv -f '%s.part' '%s'" % (mode, dst, dst, dst), 15)
 
 
+def pull(port, src, dst):
+    """tty 를 raw 로 바꾸고 바이트 그대로 받는다. md5 가 맞을 때만 맥에 쓴다. 글자로 바꿔 받으면 몇 MB 부터 몇 분씩 걸린다."""
+    if os.path.exists(dst):
+        sys.exit("%s 가 이미 있다" % dst)
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        tty.setraw(fd, termios.TCSANOW)
+        os.write(fd, b"\x03\n")
+        time.sleep(0.3)
+        cmd = ("stty raw -echo; m=$(md5sum < '%s'); n=$(wc -c < '%s'); echo \"M=\"\"D:${m%%%% *} N=$n;\"; cat '%s'; stty sane\n" % (src, src, src))
+        send(fd, cmd.encode())
+        m = read_until(fd, rb"M=D:([0-9a-f]{32}) N=(\d+);\n", 30)
+        want, size = m.group(1).decode(), int(m.group(2))
+        got, t, last = bytearray(m.string[m.end():]), time.time(), time.time()
+        while len(got) < size and time.time() - last < 10:
+            if select.select([fd], [], [], 0.5)[0]:
+                got += os.read(fd, 65536)
+                last = time.time()
+        dt = max(time.time() - t, 0.001)
+    finally:
+        os.close(fd)
+    data = bytes(got[:size])
+    if hashlib.md5(data).hexdigest() != want:
+        sys.stderr.write("md5 가 다르다: %dB 가운데 %dB 를 받았다\n" % (size, len(data)))
+        return 1
+    with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(data)
+    print("%s %dB %.2f초 (%.0f KB/s) md5 일치" % (dst, size, dt, size / 1024 / dt))
+    return 0
+
+
 def run(port, cmd, timeout):
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
@@ -144,4 +176,6 @@ if args == ["--port"]:
 turn = take_turn()
 if args[:1] == ["--push"]:
     sys.exit(push(port, args[1], args[2], "755" if args[3:] == ["x"] else "644"))
+if args[:1] == ["--pull"]:
+    sys.exit(pull(port, args[1], args[2]))
 sys.exit(run(port, " ".join(args), timeout))

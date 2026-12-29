@@ -14,6 +14,7 @@ PAGE, HEAD, PER_BLOCK, CHUNK = 8192, 32, 128, 4096
 META_KEY = struct.pack("<4I", 0xAB42A792, 0xBF69C908, 0x12946C00, 0xA579CCD3)
 DATA_KEY = struct.pack("<4I", 0x95AE5DF6, 0x426C900E, 0x58CC54B2, 0xCEEE78FC)
 KINDS = {0x04: "색인", 0x08: "닫힌 블록의 목차", 0x10: "자료", 0x20: "FTL 정리 표시", 0x40: "표지", 0x80: "VFL"}
+SIGNS = (b"NANDDRIVERSIGN", b"DEVICEINFOBBT", b"DEVICEUNIQUEINFO")  # 표지의 이름만 찍는다. 뒤따르는 값은 이 폰만의 것일 수 있다
 STATE = {0: "읽음", 1: "빈 쪽", 2: "고치지 못함"}
 
 
@@ -27,11 +28,18 @@ def table():
 
 
 T = table()
+FILL = b"\xa5" * 10  # 끝 블록들의 특수한 쪽은 꼬리표가 모두 a5 다
 
 
 def whiten(meta, page):  # 한 번 더 하면 되돌아온다
     w = struct.unpack("<3I", (meta + b"\0\0")[:12])
     return struct.pack("<3I", *(x ^ T[(i + page) % 256] for i, x in enumerate(w)))[:10]
+
+
+def plain_meta(recs):
+    """꼬리표를 섞는 칩과 섞지 않는 칩이 있다(표지 쪽의 깃발이 정한다. 이 3GS 는 섞지 않는다). 늘 0 인 아홉째 칸이 0 인 쪽이 많은 편을 고른다"""
+    r = [(m, p) for _, p, st, m, _ in recs if st == 0 and m != FILL]
+    return sum(m[8] == 0 for m, _ in r) >= sum(whiten(m, p)[8] == 0 for m, p in r)
 
 
 def iv(n):
@@ -68,7 +76,7 @@ def records(path):
         magic, chip, page, state, fixed, _, meta, ecc = struct.unpack_from("<4s3I2B10sI", b, o)
         if magic != b"NPG1" or state > 2:
             raise SystemExit(f"{path}: {o} 에 머리가 없다")
-        yield chip, page, state, whiten(meta, page), b[o + HEAD:o + HEAD + PAGE]
+        yield chip, page, state, meta, b[o + HEAD:o + HEAD + PAGE]
 
 
 def digest(b):
@@ -93,27 +101,32 @@ def loose(b):  # 풀린 글이면 다시 눌러 줄어든다. 잠긴 것은 줄�
 
 def look(paths, tar=None):
     recs = [r for p in paths for r in records(p)]
-    r = {"쪽": len(recs), "상태": collections.Counter(), "종류": collections.Counter(), "표지 쪽": 0, "칩": collections.Counter()}
+    plain = plain_meta(recs)
+    r = {"쪽": len(recs), "상태": collections.Counter(), "꼬리표": "그대로" if plain else "섞임", "종류": collections.Counter(), "표지": collections.Counter(), "칩": collections.Counter()}
     data, sysp = [], []
     for chip, page, state, meta, body in recs:
         r["상태"][STATE[state]] += 1
         r["칩"][chip] += state == 0
         if state:
             continue
-        lpn, usn, _, kind = struct.unpack("<2I2B", meta)
+        if meta == FILL:
+            r["종류"]["특수"] += 1
+            sysp.append((0, page, body))
+            continue
+        lpn, usn, _, kind = struct.unpack("<2I2B", meta if plain else whiten(meta, page))
         r["종류"][next((v for k, v in KINDS.items() if kind & k), "모름")] += 1
         (data if kind & 0x10 and not kind & 0x80 else sysp).append((lpn, page, body))
-    plain = unlock(DATA_KEY, [(n, b) for n, _, b in data])
+    text = unlock(DATA_KEY, [(n, b) for n, _, b in data])
     other = unlock(META_KEY, [(p, b) for _, p, b in sysp])
-    r["표지 쪽"] = sum(b.startswith(b"NANDDRIVERSIGN") for b in other)
-    r["풀어서 줄어드는 자료 쪽"] = sum(map(loose, plain)), len(plain)
-    r["안 풀고도 줄어드는 자료 쪽"] = sum(loose(b) for _, _, b in data), len(plain)
+    r["표지"].update(n.decode() for b in other for n in SIGNS if b.startswith(n))
+    r["풀어서 줄어드는 자료 쪽"] = sum(map(loose, text)), len(text)
+    r["안 풀고도 줄어드는 자료 쪽"] = sum(loose(b) for _, _, b in data), len(text)
     r["풀어서 줄어드는 그 밖의 쪽"] = sum(map(loose, other)), len(other)
     if tar:
         seen = tar_chunks(tar)
-        hit = [sum(digest(b[i:i + CHUNK]) in seen for i in (0, CHUNK)) for b in plain]
-        r["백업의 파일과 같은 자료 쪽"] = sum(h > 0 for h in hit), len(plain)
-        r["두 조각이 다 같은 쪽"] = sum(h == 2 for h in hit), len(plain)
+        hit = [sum(digest(b[i:i + CHUNK]) in seen for i in (0, CHUNK)) for b in text]
+        r["백업의 파일과 같은 자료 쪽"] = sum(h > 0 for h in hit), len(text)
+        r["두 조각이 다 같은 쪽"] = sum(h == 2 for h in hit), len(text)
     return r
 
 
@@ -123,7 +136,7 @@ def show(r):
                           f"{v[0]} / {v[1]}" if isinstance(v, tuple) else str(v)))
 
 
-def selftest():
+def selftest(mix):
     import io, os, random, tempfile
 
     def lock(key, n, d):
@@ -144,7 +157,8 @@ def selftest():
         if i < 5:
             files.append(body)
         enc = lock(DATA_KEY, lpn, body) if i < 8 else lock(META_KEY, page, body)
-        rows.append(struct.pack("<4s3I2B10sI", b"NPG1", i % 4, page, 0, 1, 0, whiten(struct.pack("<2I2B", lpn, 7, 0, kind), page), 0) + enc)
+        meta = struct.pack("<2I2B", lpn, 7, 0, kind) if i < 11 else FILL
+        rows.append(struct.pack("<4s3I2B10sI", b"NPG1", i % 4, page, 0, 1, 0, whiten(meta, page) if mix and i < 11 else meta, 0) + enc)
     rows.append(struct.pack("<4s3I2B10sI", b"NPG1", 0, 5, 1, 0, 0, b"\xff" * 10, 0x40) + b"\xff" * PAGE)
     with tempfile.TemporaryDirectory() as d:
         p, q = os.path.join(d, "p"), os.path.join(d, "t.tar")
@@ -155,7 +169,7 @@ def selftest():
             t.addfile(m, io.BytesIO(b"".join(files)))
         r = look([p], q)
     show(r)
-    assert r["표지 쪽"] == 1 and r["종류"] == {"자료": 8, "색인": 3, "VFL": 1} and r["상태"] == {"읽음": 12, "빈 쪽": 1}
+    assert r["표지"] == {"NANDDRIVERSIGN": 1} and r["꼬리표"] == ("섞임" if mix else "그대로") and r["종류"] == {"자료": 8, "색인": 3, "특수": 1} and r["상태"] == {"읽음": 12, "빈 쪽": 1}
     assert r["두 조각이 다 같은 쪽"] == (5, 8) and r["풀어서 줄어드는 자료 쪽"] == (8, 8) and r["안 풀고도 줄어드는 자료 쪽"] == (0, 8)
     print("됨")
 
@@ -163,7 +177,8 @@ def selftest():
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a == ["--selftest"]:
-        selftest()
+        selftest(False)
+        selftest(True)
     elif a and a[0] != "--tar":
         i = a.index("--tar") if "--tar" in a else len(a)
         show(look(a[:i], a[i + 1] if i < len(a) else None))

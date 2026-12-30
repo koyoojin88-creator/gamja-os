@@ -243,9 +243,9 @@ static int vsys(uint32_t v, uint8_t *b)
 static uint32_t total, per, nindex, idx[4096];
 
 #define UP(n) (((n) + PAGE - 1) / PAGE)
-static int open_ftl(void)
+static int open_ftl(int old)	/* 0 됨, 1 낡은 목록으로 됨 */
 {
-	uint32_t best = 0, b = NONE, at, size, tp;
+	uint32_t best = 0, b = NONE, at, size, tp = 0, last = NONE;
 
 	for (int i = 0; i < 3; i++)
 		if (control[i] < blocks && vsys(control[i] * SPAN, big) == NF_OK && meta[9] == CLEAN && (b == NONE || le32(meta + 4) > best)) {
@@ -255,8 +255,12 @@ static int open_ftl(void)
 	if (b == NONE)
 		FAIL("YAFTL 의 저장된 목록이 없다");
 	for (at = 0;; at += size + 1) {
-		if (at >= SPAN || vsys(b * SPAN + at, big) != NF_OK || meta[9] != CLEAN || !same(big, "CX01", 4))
-			FAIL("YAFTL 의 저장된 목록이 낡았다");
+		if (at >= SPAN || vsys(b * SPAN + at, big) != NF_OK || meta[9] != CLEAN || !same(big, "CX01", 4)) {
+			if (!old || last == NONE)
+				FAIL("YAFTL 의 저장된 목록이 낡았다");
+			at = last;	/* total 들은 아직 그 목록의 것이다 */
+			break;
+		}
 		total = le32(big + 8);
 		nindex = le16(big + 0x5C);
 		tp = le16(big + 0x5E);
@@ -265,15 +269,18 @@ static int open_ftl(void)
 			FAIL("YAFTL 의 저장된 목록이 이상하다");
 		size = 2 + 2 * tp + UP(nindex * 4) + UP(blocks) + UP(blocks * 2) + UP(blocks * 4) + 2 * UP(blocks * 2);
 		/* 칩을 다시 쓰기 시작할 때 바로 뒤에 한 쪽이 더 적힌다. 비어 있으면 이것이 마지막 목록이다 */
-		if (at + size < SPAN && vsys(b * SPAN + at + size, big) == NF_BLANK)
+		if (at + size < SPAN && vsys(b * SPAN + at + size, big) == NF_BLANK) {
+			last = NONE;
 			break;
+		}
+		last = at;
 	}
 	for (uint32_t i = 0; i < nindex; i++) {
 		if (i % (PAGE / 4) == 0 && (vsys(b * SPAN + at + 2 + 2 * tp + i / (PAGE / 4), big) != NF_OK || meta[9] != CLEAN))
 			FAIL("YAFTL 의 저장된 목록을 읽지 못했다");
 		idx[i] = le32(big + i % (PAGE / 4) * 4);
 	}
-	return 0;
+	return last != NONE;
 }
 
 struct slot { uint32_t what, used; uint8_t b[PAGE]; };	/* what 은 번호+1, 0 이면 빔 */
@@ -528,7 +535,7 @@ static int open_tree(struct tree *t, const uint8_t *b, uint32_t id)
 		FAIL("이름의 큰 글자와 작은 글자를 가리지 않는 파일 시스템이다");
 	return 0;
 }
-int nf_start(nf_page read)
+int nf_start(nf_page read, int old)
 {
 	uint8_t h[512];
 
@@ -537,7 +544,7 @@ int nf_start(nf_page read)
 	for (int i = 0; i < 8; i++)
 		pages[i].what = pages[i].used = tocs[i % 2].what = tocs[i % 2].used = 0;
 	aes_init();
-	if (open_vfl() || open_ftl() || open_part() || part_read(1024, h, sizeof(h)))
+	if (open_vfl() || (old = open_ftl(old)) < 0 || open_part() || part_read(1024, h, sizeof(h)))
 		return -1;
 	bs = be32(h + 40);
 	if (h[0] != 'H' || (h[1] != 'X' && h[1] != '+') || bs < 512 || bs > 1 << 20 || (bs & (bs - 1)))
@@ -546,7 +553,7 @@ int nf_start(nf_page read)
 		FAIL("파일 시스템이 닫히지 않았다");	/* 일지에만 있는 변경이 있을 수 있다. 일지는 읽지 않는다 */
 	for (bits = 0; 1u << bits < bs; bits++)
 		;
-	return open_tree(&extents, h + 192, 3) || open_tree(&catalog, h + 272, 4) ? -1 : 0;
+	return open_tree(&extents, h + 192, 3) || open_tree(&catalog, h + 272, 4) ? -1 : old;
 }
 static const uint8_t *lookup(struct want *w)	/* 목록에서 이름 하나 */
 {

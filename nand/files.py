@@ -553,14 +553,15 @@ def selftest(keep=None):  # keep: 로더 시험(boot/test/run.sh)이 쓸 칩과 
         run("cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-o", prog,
             os.path.join(HERE, "find.c"), os.path.join(HERE, "test", "find_test.c"))
 
-        def find(*names):
+        def find(*names, **env):
             with open(dump, "wb") as f:
                 for (c, p), (state, meta, body) in chips.items():
                     f.write(struct.pack("<4s3I2B10sI", b"NPG1", c, p, state, 0, 0, meta, 0) + body)
-            r = subprocess.run([prog, dump, *(x for i, n in enumerate(names) for x in (n, os.path.join(got, str(i))))], capture_output=True, text=True)
+            r = subprocess.run([prog, dump, *(x for i, n in enumerate(names) for x in (n, os.path.join(got, str(i))))], capture_output=True, text=True, env={**os.environ, **env})
             assert r.returncode in (0, 1), r.stdout + r.stderr
             return r.returncode, r.stdout
 
+        stale = lambda: put(7 * SPAN + 23, (0, 53, 0, CLEAN), bytes(PAGE), META_KEY)  # iOS 가 다시 쓰기 시작했다는 표시
         plain = [n for n in want if n not in ("z", "raw", "small", "tiny")]
         code, said = find(*(unicodedata.normalize("NFD", n) for n in plain))
         assert code == 0, said
@@ -570,6 +571,9 @@ def selftest(keep=None):  # keep: 로더 시험(boot/test/run.sh)이 쓸 칩과 
         if keep:
             for n, b in (("chip", open(dump, "rb").read()), ("frag", want["frag"])):
                 open(os.path.join(keep, n), "wb").write(b)
+            stale()
+            find()
+            os.replace(dump, os.path.join(keep, "chip-old"))
             return
         for n, why in (("z", "눌러 담은"), ("link", "보통 파일이"), ("usr", "보통 파일이"), ("", "보통 파일이"), ("usr/none", "없다"), ("f1/x", "없다"), ("USR/two", "없다"), ("/usr//two", None), ("\xff", "없다")):
             code, said = find(n)
@@ -592,7 +596,18 @@ def selftest(keep=None):  # keep: 로더 시험(boot/test/run.sh)이 쓸 칩과 
                 chips.clear()
                 chips.update(saved)
 
-        fails("낡았다", lambda: put(7 * SPAN + 23, (0, 53, 0, CLEAN), bytes(PAGE), META_KEY))
+        fails("낡았다", stale)
+        saved = dict(chips)  # 낡은 목록을 받겠다고 하면 마지막 목록으로 읽는다. 목록이 하나도 없으면 그래도 거절한다
+        assert "낡은 목록" not in find("frag", OLD="1")[1]
+        stale()
+        os.unlink(os.path.join(got, "0"))
+        code, said = find("frag", OLD="1")
+        assert code == 0 and "낡은 목록" in said and open(os.path.join(got, "0"), "rb").read() == want["frag"], said
+        put(7 * SPAN, (0, 50, 0, CLEAN), bytes(PAGE), META_KEY)
+        code, said = find("frag", OLD="1")
+        assert code == 1 and "낡았다" in said, said
+        chips.clear()
+        chips.update(saved)
         fails("검사합", lambda: [chips.pop((2, PPB + p)) for p in (0, 8, 16)] and chips.update({(2, PPB): (0, struct.pack("<2I2B", 1, 1, 0, VFL), lock(META_KEY, PPB, struct.pack("<I", 1).ljust(PAGE, b"\1")))}))
         some = where[max(where)]
         fails("읽지 못했다", lambda: put(some, (1, 7, 0, DATA), bytes(PAGE), DATA_KEY, 1))

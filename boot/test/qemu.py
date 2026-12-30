@@ -21,10 +21,10 @@ read = lambda n: open(at(n), "rb").read()
 SCREEN, REPORT, MARK, LOAD = 0x4FD00000, 0x4FE80000, 0x5F000000, 0x41000000
 
 
-def run(name, image, entry=LOAD + 1, more=()):
+def run(name, image, entry=LOAD + 1, more=(), chip="chip"):
     """돌리고 (적은 글, 커널이 받은 값, 0x41000000 의 내용, 화면)을 돌려준다"""
     q = ["qemu-system-arm", "-M", "cubieboard", "-m", "1G", "-display", "none", "-serial", "none", "-monitor", "stdio"]
-    for f, a in ((image, LOAD), ("chip", 0x60000000), *more):
+    for f, a in ((image, LOAD), (chip, 0x60000000), *more):
         q += ["-device", f"loader,file={at(f)},addr={a:#x},force-raw=on"]
     p = subprocess.Popen(q + ["-device", f"loader,addr={entry:#x},cpu-num=0"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
 
@@ -85,9 +85,16 @@ def check(name):
         t = r[0]
         assert -1 < t.find("찾지 못함") < t.find("검사값이 다르다") < t.find("온전한 묶음이다"), t
         booted(r, boot)
+    elif name == "old":                 # iOS 가 다시 쓰기 시작한 칩: 마지막 목록으로 읽고, 검사값이 맞는 것만 켬
+        r = run(name, "paper-second", chip="chip-old")
+        assert "목록이 낡았다" in r[0] and "검사값이 다르다" in r[0] and "온전한 묶음이다" in r[0], r[0]
+        booted(r, boot)
+    elif name == "oldjunk":             # 그런 칩에 온전한 묶음이 없으면 켜지 않음
+        r = run(name, "paper-junk", chip="chip-old")
+        assert "목록이 낡았다" in r[0] and "켤 묶음이 아니다" in r[0] and "온전한" not in r[0] and r[1][0] == 0, r[:2]
     elif name == "first":               # 첫째가 온전하면 둘째는 읽지 않음
         r = run(name, "paper-first")
-        assert "온전한 묶음이다" in r[0] and "boot-bad" not in r[0], r[0]
+        assert "온전한 묶음이다" in r[0] and "boot-bad" not in r[0] and "낡았다" not in r[0], r[0]
         booted(r, boot)
     elif name == "both":                # 시험용: 온전하든 아니든 둘 다 읽어 보고 함께 온 묶음을 켬
         r = run(name, "paper-both")
@@ -111,7 +118,7 @@ def check(name):
     return r[0]
 
 
-names = ["paper", "mmu", "wrong", "second", "first", "both", "junk", "none", "fake", "nodma", "dead", "nodata", "dmabusy"]
+names = ["paper", "mmu", "wrong", "second", "old", "oldjunk", "first", "both", "junk", "none", "fake", "nodma", "dead", "nodata", "dmabusy"]
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     for n, f in [(n, pool.submit(check, n)) for n in names]:

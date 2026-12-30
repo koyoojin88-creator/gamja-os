@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* find.c 를 맥에서 시험한다(files.py --selftest 가 짓고 부른다). find_test 칩파일 [경로 결과파일]... */
+/* find.c 를 맥에서 시험한다(files.py --selftest 가 짓고 부른다). find_test 칩파일 [경로 결과파일]... OLD=1 이면 낡은 목록도 받는다 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +25,7 @@ static int page(int chip, uint32_t p, uint8_t *data, uint8_t *meta)
 int main(int c, char **a)
 {
 	FILE *f = fopen(a[1], "rb");
-	int bad = 0;
+	int bad = 0, old;
 
 	fseek(f, 0, SEEK_END);
 	count = ftell(f) / (long)sizeof(*all);
@@ -34,9 +34,9 @@ int main(int c, char **a)
 	if (fread(all, sizeof(*all), count, f) != (size_t)count)
 		return 3;
 	fclose(f);
-	if (nf_start(page))
+	if ((old = nf_start(page, getenv("OLD") != 0)) < 0)
 		return printf("열지 못함: %s\n", nf_why), 1;
-	printf("여는 데 %ld쪽\n", reads);
+	printf("여는 데 %ld쪽%s\n", reads, old ? ", 낡은 목록" : "");
 	for (int i = 2; i + 1 < c; i += 2) {
 		struct nf_file n;
 		uint8_t *b;

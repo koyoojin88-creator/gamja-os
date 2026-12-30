@@ -289,14 +289,15 @@ static uint32_t load(const char *path)	/* FILEAT 에 읽고 크기를 돌려준�
 static uint32_t fetch(int all)	/* 온전한 묶음을 찾으면 그 크기. all 이면 찾은 뒤에도 나머지를 읽어 본다 */
 {
 	uint32_t t0 = us(), n, good = 0;
+	int old;
 
 	show("OPEN");
 	if (setup() || look_ids())
 		puts("저장 칩이 답하지 않는다");
-	else if (nf_start(raw))
+	else if ((old = nf_start(raw, 1)) < 0)	/* 낡은 목록도 받는다. 켜는 것은 검사값이 맞는 묶음뿐이다 */
 		printf("열지 못함: %s\n", nf_why);
 	else {
-		printf("여는 데 %ums\n", ((uint32_t)us() - t0) / 1000);
+		printf("여는 데 %ums%s\n", ((uint32_t)us() - t0) / 1000, old ? ", 목록이 낡았다" : "");
 		for (const char *p = config.path; *p && (all || !good); p += strlen(p) + 1) {
 			int ok;
 

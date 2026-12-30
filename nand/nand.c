@@ -108,7 +108,7 @@ static int get(int fd, const char *path)
 	long long t0 = us(), t1;
 	int first;
 
-	if (nf_start(raw))
+	if (nf_start(raw, 0))
 		return printf("열지 못함: %s\n", nf_why), -1;
 	first = seen;
 	t1 = us();

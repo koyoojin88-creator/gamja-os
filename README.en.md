@@ -39,7 +39,7 @@ As of 2026-12-26. This is an early hobby project and does not replace a daily ph
 | Charging while Linux runs | works from a computer (450 mA USB limit, +267 mA into the battery at 92%). A wall charger is recognised by its data line voltages and the limit is raised to 450 mA in steps. Of two chargers tried, one charges; the other could not hold the load, and the power chip dropped back to 100 mA, which does not charge |
 
 Nothing is written to the phone's storage. Everything lives in RAM, so a power cycle brings iOS back, and every boot
-needs a computer and a cable.
+needs a computer and a cable. The one exception is the experiment that boots Gamja OS from the NAND chip ([docs/nand-boot.md](docs/nand-boot.md)): there, the running iOS writes two files to its own system partition.
 
 Run on a 3GS on 2026-12-14, with the apps used by touch. A boot image that includes the touch firmware also boots;
 touch was ready 1.7 seconds after the kernel started.
@@ -60,7 +60,7 @@ loader (port/loader/shim.S)        flushes caches, turns the MMU off, jumps to t
 patched iBSS                       booted in RAM by Trognon and ipwndfu
 ```
 
-Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md), the sound program is described in [docs/sound.md](docs/sound.md), and the plan for booting from the NAND chip is in [docs/nand-boot.md](docs/nand-boot.md) (all Korean). Code comments are in Korean too.
+Hardware notes are in [docs/hardware.md](docs/hardware.md) and the sleep/wake design is in [docs/sleep.md](docs/sleep.md), the design and tests of the Wi-Fi program are in [docs/wifi.md](docs/wifi.md), the sound program is described in [docs/sound.md](docs/sound.md), and booting from the NAND chip is covered in [docs/nand-boot.md](docs/nand-boot.md) (all Korean). Code comments are in Korean too.
 
 ## Build
 

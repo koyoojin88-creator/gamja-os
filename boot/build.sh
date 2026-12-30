@@ -5,7 +5,7 @@ set -euo pipefail
 H="$(cd "$(dirname "$0")" && pwd)"; O="$1"; W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; mkdir -p "$O"
 X=arm-linux-gnueabihf-
 F="-march=armv7-a -mfloat-abi=soft -marm -O2 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-builtin -fno-unwind-tables -mno-unaligned-access -fno-tree-loop-distribute-patterns -Wall -Wextra ${DEF:-}"
-${X}gcc -march=armv7-a -mfloat-abi=soft -c -o "$W/start.o" "$H/start.S"
+${X}gcc -march=armv7-a -mfloat-abi=soft ${DEF:-} -c -o "$W/start.o" "$H/start.S"
 ${X}gcc $F -c -o "$W/main.o" "$H/main.c"
 ${X}gcc $F -c -o "$W/find.o" "$H/../nand/find.c"
 ${X}ld -T "$H/loader.ld" -o "$W/loader.elf" "$W/start.o" "$W/main.o" "$W/find.o"

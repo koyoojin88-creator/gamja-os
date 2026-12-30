@@ -9,11 +9,17 @@
 #include "boot.h"
 	.syntax unified
 	.text
-	.thumb
 	.global	_start
+#ifdef NOR_ENTRY
+	.arm
 _start:
-	adr	r0, enter
+	b	enter			/* NOR: LLB 의 넘김(blx 로 ARM)이 로드 주소로 뛴다 */
+#else
+	.thumb
+_start:
+	adr	r0, enter		/* DFU: 패치 iBSS 의 run 이 0x41000001(Thumb)로 뛴다 */
 	bx	r0
+#endif
 	.align	5
 	.global	config			/* +0x20. pack.py 가 채운다 */
 config:

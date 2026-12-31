@@ -30,7 +30,8 @@ import usb          # noqa: E402
 import utilities    # noqa: E402
 
 NOR_SIZE = 0x100000
-MAX_SHELLCODE_LENGTH = 128
+RECOVERY_LOAD_ADDRESS = 0x41000000
+ORIGINAL_NOR_PAYLOAD_BASE = struct.pack("<I", 0x41000080)
 IBSS_PATH = os.path.join(TOOLS, "dl", "n88ap-iBSS-4.3.5.img3")
 if not os.path.exists(IBSS_PATH):
     IBSS_PATH = os.path.join(os.path.dirname(__file__), "..", "dl", "ibss", "n88ap-iBSS-4.3.5.img3")
@@ -80,8 +81,13 @@ def flash_nor(nor_data):
 
     print("iBSS-flash 셸코드 보내는 중…")
     shellcode = open(FLASH_SHELLCODE_PATH, "rb").read()
-    assert len(shellcode) <= MAX_SHELLCODE_LENGTH, f"셸코드가 {len(shellcode)}B 로 너무 크다"
-    payload = shellcode + b"\x00" * (MAX_SHELLCODE_LENGTH - len(shellcode)) + nor_data
+    sc_len = len(shellcode)
+    assert sc_len <= 256, f"셸코드가 {sc_len}B 로 너무 크다"
+    idx = shellcode.rfind(ORIGINAL_NOR_PAYLOAD_BASE)
+    assert idx >= 0, "NOR_PAYLOAD_BASE(0x41000080) 를 셸코드에서 못 찾음"
+    new_base = struct.pack("<I", RECOVERY_LOAD_ADDRESS + sc_len)
+    shellcode = shellcode[:idx] + new_base + shellcode[idx + 4:]
+    payload = shellcode + nor_data
 
     device = recovery.acquire_device()
     assert "CPID:8920" in device.serial_number, "iPhone 3GS 가 아니다"
